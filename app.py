@@ -230,8 +230,8 @@ st.sidebar.caption(
 
 st.sidebar.write("---")
 st.sidebar.markdown("### 📡 SENTINEL LINK")
-tg_token = get_secret_safe("9147061627:AAHW0mNPH13a-MNBquysnPceFR7WMKv1Pfw")
-tg_chat_id = get_secret_safe("7108814293")
+tg_token = get_secret_safe("TELEGRAM_BOT_TOKEN")
+tg_chat_id = get_secret_safe("TELEGRAM_CHAT_ID")
 sentinel_status = "🟢 ARMED (24/7)" if (tg_token and tg_chat_id) else "⚪ STANDBY (Add TG Secrets)"
 st.sidebar.caption(f"TELEGRAM: {sentinel_status}")
 
@@ -1316,11 +1316,11 @@ else:
         f"{status_line}{news_voice_line}"
     )
 
-el_api_key = get_secret_safe("sk_d0849bbc8a3ceadb5be689b0cc96c957207e2e8cda021696")
+el_api_key = get_secret_safe("ELEVENLABS_API_KEY")
 if is_patois:
-    active_voice_id = get_secret_safe("WYVniJaavJI7evLoE5Xn") or get_secret_safe("RwxnXycZivqX0ua10Yoh")
+    active_voice_id = get_secret_safe("ELEVENLABS_VOICE_ID_JM") or get_secret_safe("ELEVENLABS_VOICE_ID")
 else:
-    active_voice_id = get_secret_safe("7S3KNdLDL7aRgBVRQb1z")
+    active_voice_id = get_secret_safe("ELEVENLABS_VOICE_ID_EN")
 
 @st.cache_data(ttl=120)
 def synthesize_elevenlabs_b64(text_payload, api_key, voice_id):
