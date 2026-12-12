@@ -1926,7 +1926,7 @@ if run_ai_debrief:
                     f"- Recent Backtest: {sel_stats['net_r']:+.1f} R across {sel_stats['plays']} plays (WR {sel_stats['wr']:.1f}%, PF {sel_stats['pf']:.2f}, Benched: {sel_benched})\n"
                     f"Output exactly 3 concise bullets: (1) Pitch Structure & Momentum, (2) Key Trap / Goal Line Risk, (3) Manager's Verdict (Strike / Wait / Bench)."
                 )
-                ai_resp = client.models.generate_content(model="gemini-2.5-flash", contents=debrief_prompt)
+                ai_resp = client.models.generate_content(model="gemini-3.5-flash-lite", contents=debrief_prompt)
                 st.session_state[f"ai_debrief_{pair}"] = ai_resp.text
             except Exception as e:
                 st.error(f"AI Manager Debrief error: {e}")
