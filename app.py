@@ -16,11 +16,17 @@ import base64
 import threading
 import requests
 
+try:
+    from google import genai
+    GENAI_AVAILABLE = True
+except Exception:
+    GENAI_AVAILABLE = False
+
 # =========================================================
 # 1. Page Configuration & Theme Presets
 # =========================================================
 st.set_page_config(
-    page_title="WAR ROOM // QUANT MISSION CONTROL v5.1",
+    page_title="WAR ROOM // QUANT MISSION CONTROL v6.0",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -159,7 +165,7 @@ if "operator_name" not in st.session_state:
     st.session_state.auto_greet_pending = bool(detected)
 
 # =========================================================
-# 4. Sidebar Command Deck, Dialect & Visual Switcher
+# 4. Sidebar Command Deck, Dialect, Auto-Bench & Visuals
 # =========================================================
 st.sidebar.markdown("## ⚡ COMMAND DECK")
 st.sidebar.caption(f"SYNC CYCLE #{refresh_cycle} // TELEMETRY LIVE")
@@ -185,23 +191,27 @@ safe_op_html = html.escape(operator_name.upper())
 theme_name = st.sidebar.selectbox("HUD Color-Way", list(HUD_THEMES.keys()), index=0)
 T = HUD_THEMES[theme_name]
 
-voice_dialect = st.sidebar.selectbox("Voice Briefing Dialect", ["🇯🇲 Jamaican Patois", "🇺🇸 Plain English"], index=0)
+voice_dialect = st.sidebar.selectbox("Voice & AI Dialect", ["🇯🇲 Jamaican Patois", "🇺🇸 Plain English"], index=0)
 
 st.sidebar.write("---")
 timeframe = st.sidebar.selectbox("Match Timeframe (LTF)", list(MTF_CONFIG.keys()), index=1)
 htf_tf = MTF_CONFIG[timeframe]["htf"]
 
 use_htf = st.sidebar.checkbox(f"Lock {htf_tf.upper()} Macro Anchor (50 EMA)", value=True)
+auto_bench_losers = st.sidebar.checkbox(
+    "🛡️ Auto-Bench Negative-R Pitches",
+    value=True,
+    help="Automatically benches any pitch with Net R <= 0 or PF < 1.0 on the Radar & Telegram Sentinel."
+)
 enforce_news_shield = st.sidebar.checkbox("🚨 Red-Folder News Shield (±45m)", value=True)
 show_goal_lines = st.sidebar.checkbox("🥅 Plot PDH / PDL Goal Lines", value=True)
 
-target_rr = st.sidebar.select_slider("Target R:R Profile", options=[1.0, 1.2, 1.5, 2.0, 2.5, 3.0], value=2.0)
+target_rr = st.sidebar.select_slider("Target R:R Profile", options=[1.0, 1.2, 1.5, 2.0, 2.5, 3.0], value=1.5)
 trade_management = st.sidebar.selectbox(
     "Exit Protocol",
     ["No Breakeven (Pure Target/Stop)", "Move to BE at +1.0R"],
     index=0
 )
-# Volatility (1.5x ATR) restored as primary default
 stop_model = st.sidebar.selectbox(
     "Defensive Stop Logic",
     ["Volatility (1.5x ATR)", "Structural (Recent Swing)"],
@@ -232,8 +242,10 @@ st.sidebar.write("---")
 st.sidebar.markdown("### 📡 SENTINEL LINK")
 tg_token = get_secret_safe("TELEGRAM_BOT_TOKEN")
 tg_chat_id = get_secret_safe("TELEGRAM_CHAT_ID")
+gemini_api_key = get_secret_safe("GEMINI_API_KEY")
 sentinel_status = "🟢 ARMED (24/7)" if (tg_token and tg_chat_id) else "⚪ STANDBY (Add TG Secrets)"
 st.sidebar.caption(f"TELEGRAM: {sentinel_status}")
+st.sidebar.caption(f"AI MANAGER: {'🟢 GEMINI LINKED' if (gemini_api_key and GENAI_AVAILABLE) else '⚪ STANDBY (Add GEMINI_API_KEY)'}")
 
 if tg_token and tg_chat_id:
     if st.sidebar.button("📡 TEST TELEGRAM PING", use_container_width=True):
@@ -242,7 +254,11 @@ if tg_token and tg_chat_id:
                 f"https://api.telegram.org/bot{tg_token}/sendMessage",
                 json={
                     "chat_id": tg_chat_id,
-                    "text": f"⚡ <b>WAR ROOM v5.1 LINK VERIFIED</b>\nOperator: <code>{safe_op_html}</code>\n24/7 MTF Sentinel + DI Filter armed.",
+                    "text": (
+                        f"⚡ <b>WAR ROOM v6.0 LINK VERIFIED</b>\n"
+                        f"Operator: <code>{safe_op_html}</code>\n"
+                        f"Engine: 1.5x ATR | 1:{target_rr:.1f} R:R | Auto-Bench: {'ON' if auto_bench_losers else 'OFF'}"
+                    ),
                     "parse_mode": "HTML"
                 },
                 timeout=10
@@ -327,7 +343,7 @@ div[data-testid="stMetricLabel"] p {{
 }}
 div[data-testid="stMetricValue"] div {{
     font-family: 'JetBrains Mono', monospace !important;
-    font-size: 1.52rem !important;
+    font-size: 1.50rem !important;
     font-weight: 700 !important;
     color: #f8fafc !important;
 }}
@@ -345,7 +361,7 @@ div[data-testid="stDataFrame"] {{
 .stButton > button {{
     font-family: 'Orbitron', sans-serif !important;
     letter-spacing: 0.08em;
-    font-size: 0.76rem !important;
+    font-size: 0.75rem !important;
     font-weight: 700 !important;
     border-radius: 6px;
     border: 1px solid rgba({T['primary_rgb']}, 0.55);
@@ -527,7 +543,7 @@ hr {{
 
 .squad-grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 10px;
     margin: 10px 0 14px 0;
 }}
@@ -546,7 +562,7 @@ hr {{
 }}
 .squad-val {{
     font-family: 'JetBrains Mono', monospace;
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     font-weight: 700;
     margin-top: 3px;
 }}
@@ -571,13 +587,13 @@ hr {{
 .directive-box {{
     border-radius: 4px 14px 4px 14px;
     padding: 18px 22px;
-    margin: 12px 0 14px 0;
+    margin: 10px 0 12px 0;
     backdrop-filter: blur(14px);
 }}
 .directive-grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 10px;
     margin-top: 12px;
 }}
 .directive-cell {{
@@ -588,17 +604,29 @@ hr {{
 }}
 .directive-label {{
     font-family: 'Orbitron', sans-serif;
-    font-size: 0.62rem;
+    font-size: 0.61rem;
     color: #94a3b8;
     letter-spacing: 0.12em;
     text-transform: uppercase;
 }}
 .directive-val {{
     font-family: 'JetBrains Mono', monospace;
-    font-size: 1.06rem;
+    font-size: 1.04rem;
     font-weight: 700;
     color: #f8fafc;
     margin-top: 3px;
+}}
+.ai-debrief-box {{
+    background: linear-gradient(135deg, rgba({T['primary_rgb']}, 0.10), rgba(5, 11, 24, 0.94));
+    border: 1px solid rgba({T['primary_rgb']}, 0.40);
+    border-left: 4px solid {T['primary']};
+    border-radius: 6px 12px 6px 12px;
+    padding: 14px 18px;
+    margin-top: 10px;
+    font-family: 'Rajdhani', sans-serif;
+    font-size: 1.0rem;
+    line-height: 1.5;
+    color: #e2e8f0;
 }}
 </style>
 """, unsafe_allow_html=True)
@@ -773,7 +801,7 @@ def is_session_active(ticker_label):
     return evaluate_session_timing(ticker_label, now_est, timeframe)
 
 # =========================================================
-# 9. Thread-Safe Data & Upgraded MTF Signal Engine (v5.1)
+# 9. Thread-Safe Data & Restored v6.0 MTF Signal Engine
 # =========================================================
 def fetch_ticker_raw(symbol, interval, period):
     try:
@@ -800,13 +828,12 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
 
     df_ltf = df_ltf.copy()
 
-    # Zero-lookahead HTF 50 EMA + Slope Alignment
+    # Zero-lookahead HTF 50 EMA Anchor (No extra slope lag)
     if df_htf is not None and len(df_htf) >= 30:
         df_htf = df_htf.copy()
         df_htf['HTF_50EMA'] = df_htf['Close'].ewm(span=50, adjust=False).mean()
-        htf_slope = df_htf['HTF_50EMA'] - df_htf['HTF_50EMA'].shift(3)
-        df_htf['HTF_Bull'] = ((df_htf['Close'] > df_htf['HTF_50EMA']) & (htf_slope > 0)).astype(int)
-        df_htf['HTF_Bear'] = ((df_htf['Close'] < df_htf['HTF_50EMA']) & (htf_slope < 0)).astype(int)
+        df_htf['HTF_Bull'] = (df_htf['Close'] > df_htf['HTF_50EMA']).astype(int)
+        df_htf['HTF_Bear'] = (df_htf['Close'] < df_htf['HTF_50EMA']).astype(int)
         htf_shifted = df_htf[['HTF_50EMA', 'HTF_Bull', 'HTF_Bear']].shift(1)
 
         try:
@@ -856,39 +883,34 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     rs = gain / loss.replace(0, np.nan)
     df['RSI'] = (100 - (100 / (1 + rs))).fillna(50)
 
-    # 200 EMA Slope + Squad EMA Fan Alignment
+    # 200 EMA Slope (Early-trend responsive)
     slope_diff = df['Midfield_200EMA'] - df['Midfield_200EMA'].shift(5)
-    df['EMA200_Slope_Bull'] = slope_diff > (df['ATR_14'] * 0.02)
-    df['EMA200_Slope_Bear'] = slope_diff < -(df['ATR_14'] * 0.02)
-    fan_bull = df['Tempo_20EMA'] > df['Midfield_200EMA']
-    fan_bear = df['Tempo_20EMA'] < df['Midfield_200EMA']
+    df['EMA200_Slope_Bull'] = slope_diff > (df['ATR_14'] * 0.015)
+    df['EMA200_Slope_Bear'] = slope_diff < -(df['ATR_14'] * 0.015)
 
-    # ATR Pullback + Strong Confirmation Close
+    # Discounted ATR Pullback Zone (Enters AT the 20 EMA rejection, not after chasing)
     box_buffer = df['ATR_14'] * pb_atr_depth
-    bull_pullback = (df['Low'] <= df['Tempo_20EMA'] + box_buffer) & (df['Close'] > df['Tempo_20EMA'])
-    bear_rally = (df['High'] >= df['Tempo_20EMA'] - box_buffer) & (df['Close'] < df['Tempo_20EMA'])
+    bull_pullback = (df['Low'] <= df['Tempo_20EMA'] + (box_buffer * 0.5)) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer)
+    bear_rally = (df['High'] >= df['Tempo_20EMA'] - (box_buffer * 0.5)) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer)
 
-    candle_range = (df['High'] - df['Low']).replace(0, np.nan)
-    close_pos = ((df['Close'] - df['Low']) / candle_range).fillna(0.5)
-    bull_rejection = (df['Close'] > df['Open']) & (close_pos >= 0.55)
-    bear_rejection = (df['Close'] < df['Open']) & (close_pos <= 0.45)
+    # Rejection Wick OR Controlled Close Inside the Pullback Band
+    body_size = (df['Close'] - df['Open']).abs()
+    lower_wick = df[['Open', 'Close']].min(axis=1) - df['Low']
+    upper_wick = df['High'] - df[['Open', 'Close']].max(axis=1)
+
+    bull_rejection = (lower_wick >= body_size * 0.45) | ((df['Close'] > df['Open']) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer))
+    bear_rejection = (upper_wick >= body_size * 0.45) | ((df['Close'] < df['Open']) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer))
 
     # Directional ADX Velocity (+DI / -DI Aligned)
     has_velocity = df['ADX'] >= adx_threshold
-    bull_structure = (
-        (df['Close'] > df['Midfield_200EMA']) & fan_bull & df['EMA200_Slope_Bull']
-        & has_velocity & (df['Plus_DI'] > df['Minus_DI'])
-    )
-    bear_structure = (
-        (df['Close'] < df['Midfield_200EMA']) & fan_bear & df['EMA200_Slope_Bear']
-        & has_velocity & (df['Minus_DI'] > df['Plus_DI'])
-    )
+    bull_structure = (df['Close'] > df['Midfield_200EMA']) & df['EMA200_Slope_Bull'] & has_velocity & (df['Plus_DI'] > df['Minus_DI'])
+    bear_structure = (df['Close'] < df['Midfield_200EMA']) & df['EMA200_Slope_Bear'] & has_velocity & (df['Minus_DI'] > df['Plus_DI'])
 
     htf_long_ok = df['HTF_Bull'] if enforce_htf else True
     htf_short_ok = df['HTF_Bear'] if enforce_htf else True
 
-    df['Striker_Buy'] = bull_structure & bull_pullback & bull_rejection & (df['RSI'] >= 42) & (df['RSI'] <= 62) & htf_long_ok
-    df['Striker_Sell'] = bear_structure & bear_rally & bear_rejection & (df['RSI'] >= 38) & (df['RSI'] <= 58) & htf_short_ok
+    df['Striker_Buy'] = bull_structure & bull_pullback & bull_rejection & (df['RSI'] >= 40) & (df['RSI'] <= 62) & htf_long_ok
+    df['Striker_Sell'] = bear_structure & bear_rally & bear_rejection & (df['RSI'] >= 38) & (df['RSI'] <= 60) & htf_short_ok
 
     return df
 
@@ -1038,15 +1060,65 @@ if not market_data:
     st.stop()
 
 # =========================================================
-# 10. Compute Radar Matrix, Ticker Tape, Breadth & League Table
+# 10. Compute League Table, Auto-Bench, Radar & Ticker Tape
 # =========================================================
 radar_records = []
 league_records = []
+league_lookup = {}
+benched_pitches = set()
 active_buys, active_sells = [], []
 ticker_items = []
 bull_pitch_count = 0
 power_buckets = {}
 
+# Pass 1: Backtest each instrument so Auto-Bench knows which pitches are paying
+for label, df_item in market_data.items():
+    sym = WATCHLIST[label]
+    is_jpy, is_crypto, is_gold, is_usd_unit, p_dec, pip_scale, metric_label = get_asset_specs(sym)
+    bt_df = calculate_historical_performance(
+        df_item, label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label,
+        target_rr, trade_management, stop_model, loss_cooldown_bars
+    )
+    if not bt_df.empty:
+        comp = bt_df[bt_df['Result'].isin(['WIN', 'LOSS', 'SCRATCH'])]
+        w_cnt = len(comp[comp['Result'] == 'WIN'])
+        l_cnt = len(comp[comp['Result'] == 'LOSS'])
+        b_cnt = len(comp[comp['Result'] == 'SCRATCH'])
+        dec_cnt = w_cnt + l_cnt
+        wr = (w_cnt / dec_cnt * 100.0) if dec_cnt > 0 else 0.0
+        n_r = float(comp['r_numeric'].sum())
+        gross_win = float(comp.loc[comp['r_numeric'] > 0, 'r_numeric'].sum())
+        gross_loss = abs(float(comp.loc[comp['r_numeric'] < 0, 'r_numeric'].sum()))
+        pf = (gross_win / gross_loss) if gross_loss > 0 else (9.99 if gross_win > 0 else 0.0)
+        eq_s = pd.concat([pd.Series([0.0]), comp['r_numeric'].cumsum().reset_index(drop=True)], ignore_index=True)
+        m_dd = float((eq_s - eq_s.cummax()).min())
+    else:
+        w_cnt = l_cnt = b_cnt = 0
+        wr = n_r = pf = m_dd = 0.0
+
+    is_benched = bool(auto_bench_losers and (n_r <= 0.0 or pf < 1.0))
+    if is_benched:
+        benched_pitches.add(label)
+
+    league_lookup[label] = {
+        "plays": w_cnt + l_cnt + b_cnt,
+        "wins": w_cnt, "be": b_cnt, "losses": l_cnt,
+        "wr": wr, "pf": pf, "max_dd": m_dd, "net_r": n_r,
+        "benched": is_benched
+    }
+    if (w_cnt + l_cnt + b_cnt) > 0:
+        league_records.append({
+            "Pitch": label,
+            "Roster": "🪑 BENCHED" if is_benched else "🟢 STARTING XI",
+            "Plays": w_cnt + l_cnt + b_cnt,
+            "Record (W-BE-L)": f"{w_cnt}W - {b_cnt}BE - {l_cnt}L",
+            "Win Rate": f"{wr:.1f}%",
+            "Profit Factor": f"{pf:.2f}",
+            "Max DD": f"{m_dd:.1f} R",
+            "Net R": round(n_r, 1)
+        })
+
+# Pass 2: Build Radar Matrix, Ticker Tape, Breadth & Power Ranking
 for label, df_item in market_data.items():
     latest = df_item.iloc[-1]
     sym = WATCHLIST[label]
@@ -1054,6 +1126,7 @@ for label, df_item in market_data.items():
     session_ok, session_name = is_session_active(label)
     news_blocked, ev_item, ev_mins = evaluate_news_shield(sym, red_news_events, now_utc)
     shield_trip = enforce_news_shield and news_blocked
+    is_benched = label in benched_pitches
 
     lookback = min(len(df_item) - 1, 24)
     ref_close = df_item['Close'].iloc[-1 - lookback]
@@ -1080,25 +1153,26 @@ for label, df_item in market_data.items():
     stop_dist_tmp = compute_stop_distance(df_item, len(df_item) - 1, in_poss_tmp, is_usd_unit, pip_scale, stop_model)
     stop_units_tmp = stop_dist_tmp / pip_scale
 
-    status = "STANDBY"
-    if bool(latest['Striker_Buy']):
-        if shield_trip:
-            status = "🚨 BUY (NEWS LOCK)"
-        elif session_ok:
-            status = "🟢 BUY LOCK"
-            active_buys.append(label)
-        else:
-            status = "⏸️ BUY (OFF-HRS)"
-    elif bool(latest['Striker_Sell']):
-        if shield_trip:
-            status = "🚨 SELL (NEWS LOCK)"
-        elif session_ok:
-            status = "🔴 SELL LOCK"
-            active_sells.append(label)
-        else:
-            status = "⏸️ SELL (OFF-HRS)"
+    status = "🪑 BENCHED" if is_benched else "STANDBY"
+    if not is_benched:
+        if bool(latest['Striker_Buy']):
+            if shield_trip:
+                status = "🚨 BUY (NEWS LOCK)"
+            elif session_ok:
+                status = "🟢 BUY LOCK"
+                active_buys.append(label)
+            else:
+                status = "⏸️ BUY (OFF-HRS)"
+        elif bool(latest['Striker_Sell']):
+            if shield_trip:
+                status = "🚨 SELL (NEWS LOCK)"
+            elif session_ok:
+                status = "🔴 SELL LOCK"
+                active_sells.append(label)
+            else:
+                status = "⏸️ SELL (OFF-HRS)"
 
-    htf_state = "🟢 BULL" if bool(latest.get('HTF_Bull', False)) else ("🔴 BEAR" if bool(latest.get('HTF_Bear', False)) else "⚪ FLAT")
+    htf_state = "🟢 BULL" if bool(latest.get('HTF_Bull', False)) else "🔴 BEAR"
     sl_display = f"${stop_units_tmp:.1f} USD" if is_usd_unit else f"{stop_units_tmp:.1f} Pips"
     news_col = f"🚨 {ev_item['country']} ({int(ev_mins)}m)" if news_blocked and ev_item else "🟢 CLEAR"
 
@@ -1114,33 +1188,6 @@ for label, df_item in market_data.items():
         "Defensive SL": sl_display
     })
 
-    bt_df = calculate_historical_performance(
-        df_item, label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label,
-        target_rr, trade_management, stop_model, loss_cooldown_bars
-    )
-    if not bt_df.empty:
-        comp = bt_df[bt_df['Result'].isin(['WIN', 'LOSS', 'SCRATCH'])]
-        w_cnt = len(comp[comp['Result'] == 'WIN'])
-        l_cnt = len(comp[comp['Result'] == 'LOSS'])
-        b_cnt = len(comp[comp['Result'] == 'SCRATCH'])
-        dec_cnt = w_cnt + l_cnt
-        wr = (w_cnt / dec_cnt * 100.0) if dec_cnt > 0 else 0.0
-        n_r = float(comp['r_numeric'].sum())
-        gross_win = float(comp.loc[comp['r_numeric'] > 0, 'r_numeric'].sum())
-        gross_loss = abs(float(comp.loc[comp['r_numeric'] < 0, 'r_numeric'].sum()))
-        pf = (gross_win / gross_loss) if gross_loss > 0 else (9.99 if gross_win > 0 else 0.0)
-        eq_s = pd.concat([pd.Series([0.0]), comp['r_numeric'].cumsum().reset_index(drop=True)], ignore_index=True)
-        m_dd = float((eq_s - eq_s.cummax()).min())
-        league_records.append({
-            "Pitch": label,
-            "Plays": len(comp),
-            "Record (W-BE-L)": f"{w_cnt}W - {b_cnt}BE - {l_cnt}L",
-            "Win Rate": f"{wr:.1f}%",
-            "Profit Factor": f"{pf:.2f}",
-            "Max DD": f"{m_dd:.1f} R",
-            "Net R": round(n_r, 1)
-        })
-
 locked_legs = {}
 for lbl in active_buys + active_sells:
     b_c, q_c = CURRENCY_LEGS.get(WATCHLIST[lbl], (None, None))
@@ -1148,6 +1195,8 @@ for lbl in active_buys + active_sells:
         if leg and leg not in ("XAU", "BTC"):
             locked_legs.setdefault(leg, []).append(lbl)
 correlated_warnings = [f"{leg} ({', '.join(pairs)})" for leg, pairs in locked_legs.items() if len(pairs) >= 2]
+
+active_roster_count = len(market_data) - len(benched_pitches)
 
 # =========================================================
 # 11. Top Strip: Ticker Tape, Header, Clocks, Breadth & Voice
@@ -1169,6 +1218,7 @@ st.markdown(f"""
 PITCH CLOCK: {now_est.strftime('%H:%M:%S EST')} &nbsp;|&nbsp;
 PRIMARY: {timeframe.upper()} &nbsp;|&nbsp;
 ANCHOR: {htf_tf.upper()} 50 EMA &nbsp;|&nbsp;
+ACTIVE XI: {active_roster_count}/{len(market_data)} &nbsp;|&nbsp;
 {kz_status}
 </div>
 </div>
@@ -1177,7 +1227,7 @@ ANCHOR: {htf_tf.upper()} 50 EMA &nbsp;|&nbsp;
 OPERATOR: {safe_op_html} // CLEARANCE ALPHA
 </span>
 <span class="hud-chip" style="background: rgba({T['primary_rgb']}, 0.14); color: {T['primary']}; border: 1px solid {T['primary']};">
-HUD v5.1
+HUD v6.0
 </span>
 </div>
 </div>
@@ -1260,17 +1310,18 @@ with col_meta_r:
     lock_summary = f"{len(active_buys)} BUY / {len(active_sells)} SELL ACTIVE" if (active_buys or active_sells) else "0 ACTIVE LOCKS // PATIENT POSSESSION"
     corr_line = f"EXPOSURE WARNING: STACKED {', '.join(correlated_warnings)}" if correlated_warnings else "EXPOSURE GUARD: CLEAN // NO CORRELATED STACKS"
     corr_cls = "kernel-line-warn" if correlated_warnings else "kernel-line-ok"
+    bench_txt = f"AUTO-BENCH ON ({len(benched_pitches)} BENCHED)" if auto_bench_losers else "FULL ROSTER ACTIVE"
     st.markdown(f"""
 <div class="kernel-console">
 <div><span class="kernel-line-pri">[SYS // {now_est.strftime('%H:%M:%S EST')}]</span> AUTH VERIFIED &gt; OPERATOR <b>{safe_op_html}</b></div>
-<div><span class="kernel-line-ok">[MTF // SYNC #{refresh_cycle:03d}]</span> {len(market_data)} PITCHES &gt; {timeframe.upper()} + {htf_tf.upper()} 50 EMA + DI GATE</div>
+<div><span class="kernel-line-ok">[MTF // SYNC #{refresh_cycle:03d}]</span> {timeframe.upper()} + {htf_tf.upper()} 50 EMA &gt; {bench_txt}</div>
 <div><span class="{news_kernel_cls}">[NEWS // SHIELD]</span> {news_kernel_txt}</div>
-<div><span class="kernel-line-pri">[RADAR // LOCKS]</span> {lock_summary} &gt; ADX ≥ {adx_min} | COOLDOWN {loss_cooldown_bars}B</div>
+<div><span class="kernel-line-pri">[RADAR // LOCKS]</span> {lock_summary} &gt; ADX ≥ {adx_min} | R:R 1:{target_rr:.1f}</div>
 <div><span class="{corr_cls}">[RISK // GUARD]</span> {corr_line}</div>
 </div>
 """, unsafe_allow_html=True)
 
-# --- Dual-Dialect Voice Briefing (Jamaican Patois / Plain English + Optional ElevenLabs Studio) ---
+# --- Dual-Dialect Voice Briefing (Jamaican Patois / Plain English + Studio ElevenLabs) ---
 is_patois = "Jamaican" in voice_dialect
 
 if is_patois:
@@ -1291,7 +1342,7 @@ if is_patois:
     welcome_script = (
         f"Wah gwaan {operator_name}, big up yuhself. Welcome back to di Tactical War Room. "
         f"Telemetry live pon di {timeframe} pitch, locked in wid di {htf_tf} macro trend. "
-        f"Right now di market a run {bull_pct} percent bullish across {len(market_data)} instruments. "
+        f"Right now {active_roster_count} winning pitches active and di market a run {bull_pct} percent bullish. "
         f"{status_line}{news_voice_line}"
     )
 else:
@@ -1312,7 +1363,7 @@ else:
     welcome_script = (
         f"Clearance verified. Welcome back to the Tactical War Room, {operator_name}. "
         f"Multi-timeframe telemetry is live on the {timeframe} pitch, anchored to the {htf_tf} macro trend. "
-        f"Market possession is {bull_pct} percent bullish across {len(market_data)} instruments. "
+        f"{active_roster_count} active instruments are cleared, with market possession at {bull_pct} percent bullish. "
         f"{status_line}{news_voice_line}"
     )
 
@@ -1480,20 +1531,37 @@ if active_buys or active_sells:
     if correlated_warnings:
         st.warning(f"⚠️ **CORRELATED EXPOSURE GUARD:** Stacked signals on {', '.join(correlated_warnings)} — halve risk size if taking both.")
 else:
-    st.info(f"🛰️ **RADAR SWEEP CLEAN:** Standing by for `{timeframe.upper()}` rejection + `{htf_tf.upper()}` macro alignment + directional DI.")
+    st.info(
+        f"🛰️ **RADAR SWEEP CLEAN:** Scanning {active_roster_count} active pitches for `{timeframe.upper()}` "
+        f"20 EMA rejection + `{htf_tf.upper()}` anchor + directional DI."
+    )
 
 with st.expander("📡 ALL-PITCH RADAR MATRIX", expanded=True):
     radar_df = pd.DataFrame(radar_records)
     if not radar_df.empty:
-        radar_df['Rank'] = radar_df['Signal'].apply(lambda x: 0 if ("LOCK" in x and "NEWS" not in x) else (1 if ("🚨" in x or "⏸️" in x) else 2))
+        def rank_signal(s):
+            if "LOCK" in s and "NEWS" not in s:
+                return 0
+            if "🚨" in s or "⏸️" in s:
+                return 1
+            if "BENCHED" in s:
+                return 3
+            return 2
+        radar_df['Rank'] = radar_df['Signal'].apply(rank_signal)
         radar_df = radar_df.sort_values(by=['Rank', 'Instrument']).drop(columns=['Rank'])
         st.dataframe(radar_df, use_container_width=True, hide_index=True)
 
-tab_col1, tab_col2 = st.columns([1.25, 1.0])
+tab_col1, tab_col2 = st.columns([1.32, 1.0])
 with tab_col1:
     with st.expander(f"🏆 LEAGUE TABLE // ALL-PITCH EXPECTANCY LEADERBOARD ({timeframe.upper()})", expanded=True):
         if league_records:
             lg_df = pd.DataFrame(league_records).sort_values(by="Net R", ascending=False)
+            active_net_r = sum(v["net_r"] for v in league_lookup.values() if not v["benched"])
+            total_net_r = sum(v["net_r"] for v in league_lookup.values())
+            st.caption(
+                f"STARTING XI NET: {active_net_r:+.1f} R  |  FULL BOARD NET: {total_net_r:+.1f} R  |  "
+                f"BENCHED: {len(benched_pitches)}"
+            )
             lg_df["Net R"] = lg_df["Net R"].apply(lambda x: f"{x:+.1f} R")
             st.dataframe(lg_df, use_container_width=True, hide_index=True)
         else:
@@ -1516,11 +1584,13 @@ with tab_col2:
 st.write("---")
 
 # =========================================================
-# 12. Detailed Pitch Focus, Squad Alignment & DEFCON Gauge
+# 12. Pitch Focus, 6-Axis Confluence Radar, DEFCON & AI Manager
 # =========================================================
 pitch_options = list(market_data.keys())
 if "selected_pitch_key" not in st.session_state or st.session_state.selected_pitch_key not in pitch_options:
-    st.session_state.selected_pitch_key = pitch_options[0]
+    # Default to highest Net R pitch on first load
+    best_pitch = max(pitch_options, key=lambda p: league_lookup.get(p, {}).get("net_r", -999))
+    st.session_state.selected_pitch_key = best_pitch
 
 selected_label = st.selectbox("🎯 SELECT PITCH TELEMETRY:", pitch_options, key="selected_pitch_key")
 
@@ -1530,11 +1600,12 @@ latest = df.iloc[-1]
 session_ok, session_name = is_session_active(selected_label)
 sel_news_blocked, sel_news_ev, sel_news_mins = evaluate_news_shield(pair, red_news_events, now_utc)
 sel_shield_trip = enforce_news_shield and sel_news_blocked
+sel_benched = selected_label in benched_pitches
+sel_stats = league_lookup.get(selected_label, {"plays": 0, "wr": 0.0, "pf": 0.0, "net_r": 0.0, "max_dd": 0.0})
 
 is_jpy, is_crypto, is_gold, is_usd_unit, p_dec, pip_scale, metric_label = get_asset_specs(pair)
 in_possession = bool(latest['Close'] > latest['Midfield_200EMA'])
 htf_is_bull = bool(latest.get('HTF_Bull', False))
-htf_is_bear = bool(latest.get('HTF_Bear', False))
 pdh_val, pdl_val = compute_goal_lines(df)
 
 stop_distance_price = compute_stop_distance(df, len(df) - 1, in_possession, is_usd_unit, pip_scale, stop_model)
@@ -1565,13 +1636,14 @@ else:
 price_fmt = f"{latest['Close']:.{p_dec}f}"
 status_color = T['secondary'] if in_possession else T['danger']
 status_text = "POSSESSION // ATTACKING" if in_possession else "DEFENDING // COUNTER"
-
-if htf_is_bull:
-    htf_badge_color, htf_badge_rgb, htf_badge_txt = T['secondary'], T['secondary_rgb'], "BULLISH"
-elif htf_is_bear:
-    htf_badge_color, htf_badge_rgb, htf_badge_txt = T['danger'], T['danger_rgb'], "BEARISH"
-else:
-    htf_badge_color, htf_badge_rgb, htf_badge_txt = "#94a3b8", "148, 163, 184", "FLAT / CHOP"
+htf_badge_color = T['secondary'] if htf_is_bull else T['danger']
+htf_badge_rgb = T['secondary_rgb'] if htf_is_bull else T['danger_rgb']
+htf_badge_txt = "BULLISH" if htf_is_bull else "BEARISH"
+roster_chip_html = (
+    f'<span class="hud-chip" style="background: rgba(250, 204, 21, 0.14); color: {T["warn"]}; border: 1px solid {T["warn"]};">🪑 AUTO-BENCHED</span>'
+    if sel_benched else
+    f'<span class="hud-chip" style="background: rgba({T["secondary_rgb"]}, 0.12); color: {T["secondary"]}; border: 1px solid {T["secondary"]};">🟢 STARTING XI</span>'
+)
 
 st.markdown(f"""
 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 0.85rem;">
@@ -1580,6 +1652,7 @@ PITCH FOCUS: <span style="color:{T['primary']};">{selected_label}</span>
 <span style="font-size: 0.85rem; color: #64748b;">[{timeframe.upper()}]</span>
 </h2>
 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+{roster_chip_html}
 <span class="hud-chip" style="background: rgba({htf_badge_rgb}, 0.12); color: {htf_badge_color}; border: 1px solid {htf_badge_color};">
 MACRO {htf_tf.upper()}: {htf_badge_txt}
 </span>
@@ -1608,96 +1681,175 @@ st.markdown(f"""
 <div class="squad-grid">
 <div class="squad-tile"><div class="squad-lbl">EMA Fan (20 vs 200)</div><div class="squad-val" style="color:{T['secondary'] if fan_is_bull else T['danger']};">{'BULL STACK' if fan_is_bull else 'BEAR STACK'}</div></div>
 <div class="squad-tile"><div class="squad-lbl">DI Momentum</div><div class="squad-val" style="color:{T['secondary'] if di_is_bull else T['danger']};">{'+DI DOMINANT' if di_is_bull else '-DI DOMINANT'}</div></div>
-<div class="squad-tile"><div class="squad-lbl">Macro ({htf_tf.upper()} Slope)</div><div class="squad-val" style="color:{htf_badge_color};">{htf_badge_txt}</div></div>
+<div class="squad-tile"><div class="squad-lbl">Macro ({htf_tf.upper()} 50)</div><div class="squad-val" style="color:{htf_badge_color};">{htf_badge_txt}</div></div>
 <div class="squad-tile"><div class="squad-lbl">Goal Lines (PDH / PDL)</div><div class="squad-val" style="color:{T['primary']};">+{dist_to_pdh:.1f} / -{dist_to_pdl:.1f} {metric_label}</div></div>
 <div class="squad-tile"><div class="squad-lbl">Red-Folder Shield</div><div class="squad-val" style="color:{news_tile_col};">{news_tile_txt}</div></div>
 </div>
 """, unsafe_allow_html=True)
 
-# --- Split Row: Active Directive + Copy Ticket (Left) | Volatility DEFCON Gauge (Right) ---
-col_dir, col_defcon = st.columns([1.85, 1.0])
+# --- 3-Column Tactical Telemetry Row: Directive (Left) | 6-Axis Spider Radar (Mid) | DEFCON Gauge (Right) ---
+col_dir, col_spider, col_defcon = st.columns([1.45, 0.95, 0.90])
+
+active_buy = bool(latest['Striker_Buy'])
+active_sell = bool(latest['Striker_Sell'])
+tp_mult = float(target_rr)
+mgmt_note = "PURE TARGET/STOP (NO BREAKEVEN)" if "No Breakeven" in trade_management else f"RATCHET TO BE AT +1.0R ({stop_metric:.1f} {metric_label})"
+
+# Reference levels for Pine v6 Sync (uses active signal direction, or bias direction on standby)
+pine_is_long = True if active_buy else (False if active_sell else in_possession)
+pine_entry = float(latest['Close'])
+pine_sl = (pine_entry - stop_distance_price) if pine_is_long else (pine_entry + stop_distance_price)
+pine_tp = (pine_entry + stop_distance_price * tp_mult) if pine_is_long else (pine_entry - stop_distance_price * tp_mult)
+pine_dir_txt = "LONG" if pine_is_long else "SHORT"
 
 with col_dir:
-    active_buy = bool(latest['Striker_Buy'])
-    active_sell = bool(latest['Striker_Sell'])
-    tp_mult = float(target_rr)
-    mgmt_note = "PURE TARGET/STOP (NO BREAKEVEN)" if "No Breakeven" in trade_management else f"RATCHET TO BE AT +1.0R ({stop_metric:.1f} {metric_label})"
-
     if sel_shield_trip and sel_news_ev:
         st.markdown(f"""
 <div class="directive-box" style="background: linear-gradient(135deg, rgba({T['danger_rgb']}, 0.18), rgba(15, 5, 10, 0.94)); border: 1px solid {T['danger']}; border-left: 5px solid {T['danger']};">
-<div style="font-family:'Orbitron',sans-serif; font-size:0.98rem; font-weight:900; color:{T['danger']}; letter-spacing:0.1em;">
-🚨 RED-FOLDER NEWS SHIELD ACTIVE // EXECUTION PAUSED
+<div style="font-family:'Orbitron',sans-serif; font-size:0.95rem; font-weight:900; color:{T['danger']}; letter-spacing:0.1em;">
+🚨 RED-FOLDER NEWS SHIELD ACTIVE // PAUSED
 </div>
-<div style="font-family:'JetBrains Mono',monospace; font-size:0.80rem; color:#e2e8f0; margin-top:8px; line-height:1.6;">
+<div style="font-family:'JetBrains Mono',monospace; font-size:0.78rem; color:#e2e8f0; margin-top:8px; line-height:1.6;">
 EVENT: <b>[{sel_news_ev['country']}] {html.escape(sel_news_ev['title'])}</b> ({sel_news_ev['time_est']})<br>
-WINDOW: {int(sel_news_mins)} minutes from release — High-volatility whip risk. Wait for post-release structure.
+WINDOW: {int(sel_news_mins)}m from release — High-volatility whip risk. Wait for structure to settle.
+</div>
+</div>
+""", unsafe_allow_html=True)
+
+    elif sel_benched and (active_buy or active_sell):
+        st.markdown(f"""
+<div class="directive-box" style="background: rgba(30, 22, 5, 0.85); border: 1px solid {T['warn']}; border-left: 5px solid {T['warn']};">
+<div style="font-family:'Orbitron',sans-serif; font-size:0.92rem; font-weight:900; color:{T['warn']}; letter-spacing:0.1em;">
+🪑 SIGNAL SUPPRESSED // PITCH AUTO-BENCHED
+</div>
+<div style="font-family:'JetBrains Mono',monospace; font-size:0.78rem; color:#cbd5e1; margin-top:8px; line-height:1.55;">
+{selected_label} is currently at <b>{sel_stats['net_r']:+.1f} R</b> (PF {sel_stats['pf']:.2f}) on `{timeframe.upper()}`.<br>
+Uncheck <b>Auto-Bench Negative-R Pitches</b> in the Command Deck to override.
 </div>
 </div>
 """, unsafe_allow_html=True)
 
     elif active_buy and session_ok:
-        sl_price = latest['Close'] - stop_distance_price
-        tp_price = latest['Close'] + (stop_distance_price * tp_mult)
         st.markdown(f"""
 <div class="directive-box" style="background: linear-gradient(135deg, rgba({T['secondary_rgb']}, 0.14), rgba(5, 15, 25, 0.92)); border: 1px solid {T['secondary']}; border-left: 5px solid {T['secondary']}; box-shadow: 0 0 28px rgba({T['secondary_rgb']}, 0.16);">
-<div style="font-family: 'Orbitron', sans-serif; font-size: 1.02rem; font-weight: 900; color: {T['secondary']}; letter-spacing: 0.1em;">
+<div style="font-family: 'Orbitron', sans-serif; font-size: 0.98rem; font-weight: 900; color: {T['secondary']}; letter-spacing: 0.1em;">
 🟢 TARGET LOCKED // MARKET BUY (LONG)
 </div>
 <div class="directive-grid">
-<div class="directive-cell"><div class="directive-label">Entry Price</div><div class="directive-val">{latest['Close']:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">Stop Loss (SL)</div><div class="directive-val" style="color:{T['danger']};">{sl_price:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">Take Profit (TP)</div><div class="directive-val" style="color:{T['secondary']};">{tp_price:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Entry Price</div><div class="directive-val">{pine_entry:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Stop Loss (SL)</div><div class="directive-val" style="color:{T['danger']};">{pine_sl:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Take Profit (TP)</div><div class="directive-val" style="color:{T['secondary']};">{pine_tp:.{p_dec}f}</div></div>
 <div class="directive-cell"><div class="directive-label">Risk Size</div><div class="directive-val" style="color:{T['primary']};">{sizing_label}</div></div>
 </div>
-<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.76rem; color: #cbd5e1; margin-top: 10px;">
-{htf_tf.upper()} SLOPE + +DI CONFIRMED // ADX {latest['ADX']:.1f} // {mgmt_note}
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; color: #cbd5e1; margin-top: 9px;">
+{htf_tf.upper()} + +DI CONFIRMED // ADX {latest['ADX']:.1f} // {mgmt_note}
 </div>
 </div>
 """, unsafe_allow_html=True)
         st.code(
-            f"BUY {selected_label} | ENTRY: {latest['Close']:.{p_dec}f} | SL: {sl_price:.{p_dec}f} | TP: {tp_price:.{p_dec}f} | SIZE: {sizing_label}",
+            f"BUY {selected_label} | ENTRY: {pine_entry:.{p_dec}f} | SL: {pine_sl:.{p_dec}f} | TP: {pine_tp:.{p_dec}f} | SIZE: {sizing_label}",
             language="text"
         )
 
     elif active_sell and session_ok:
-        sl_price = latest['Close'] + stop_distance_price
-        tp_price = latest['Close'] - (stop_distance_price * tp_mult)
         st.markdown(f"""
 <div class="directive-box" style="background: linear-gradient(135deg, rgba({T['danger_rgb']}, 0.15), rgba(15, 5, 15, 0.92)); border: 1px solid {T['danger']}; border-left: 5px solid {T['danger']}; box-shadow: 0 0 28px rgba({T['danger_rgb']}, 0.16);">
-<div style="font-family: 'Orbitron', sans-serif; font-size: 1.02rem; font-weight: 900; color: {T['danger']}; letter-spacing: 0.1em;">
+<div style="font-family: 'Orbitron', sans-serif; font-size: 0.98rem; font-weight: 900; color: {T['danger']}; letter-spacing: 0.1em;">
 🔴 TARGET LOCKED // MARKET SELL (SHORT)
 </div>
 <div class="directive-grid">
-<div class="directive-cell"><div class="directive-label">Entry Price</div><div class="directive-val">{latest['Close']:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">Stop Loss (SL)</div><div class="directive-val" style="color:{T['danger']};">{sl_price:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">Take Profit (TP)</div><div class="directive-val" style="color:{T['secondary']};">{tp_price:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Entry Price</div><div class="directive-val">{pine_entry:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Stop Loss (SL)</div><div class="directive-val" style="color:{T['danger']};">{pine_sl:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Take Profit (TP)</div><div class="directive-val" style="color:{T['secondary']};">{pine_tp:.{p_dec}f}</div></div>
 <div class="directive-cell"><div class="directive-label">Risk Size</div><div class="directive-val" style="color:{T['primary']};">{sizing_label}</div></div>
 </div>
-<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.76rem; color: #cbd5e1; margin-top: 10px;">
-{htf_tf.upper()} SLOPE + -DI CONFIRMED // ADX {latest['ADX']:.1f} // {mgmt_note}
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; color: #cbd5e1; margin-top: 9px;">
+{htf_tf.upper()} + -DI CONFIRMED // ADX {latest['ADX']:.1f} // {mgmt_note}
 </div>
 </div>
 """, unsafe_allow_html=True)
         st.code(
-            f"SELL {selected_label} | ENTRY: {latest['Close']:.{p_dec}f} | SL: {sl_price:.{p_dec}f} | TP: {tp_price:.{p_dec}f} | SIZE: {sizing_label}",
+            f"SELL {selected_label} | ENTRY: {pine_entry:.{p_dec}f} | SL: {pine_sl:.{p_dec}f} | TP: {pine_tp:.{p_dec}f} | SIZE: {sizing_label}",
             language="text"
         )
 
     else:
         st.markdown(f"""
 <div class="directive-box" style="background: {T['panel']}; border: 1px solid rgba({T['primary_rgb']}, 0.28); border-left: 4px solid {T['primary']};">
-<div style="font-family: 'Orbitron', sans-serif; font-size: 0.92rem; font-weight: 700; color: {T['primary']}; letter-spacing: 0.1em;">
+<div style="font-family: 'Orbitron', sans-serif; font-size: 0.90rem; font-weight: 700; color: {T['primary']}; letter-spacing: 0.1em;">
 🛰️ TACTICAL STANDBY // PATIENT POSSESSION
 </div>
-<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.80rem; color: #94a3b8; margin-top: 8px; line-height: 1.6;">
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; color: #94a3b8; margin-top: 8px; line-height: 1.6;">
 OPERATOR: <span style="color:#f8fafc;">{safe_op_html}</span> &nbsp;|&nbsp;
 SESSION: <span style="color:#f8fafc;">{session_name}</span> ({'ACTIVE' if session_ok else 'OFF-HOURS'})<br>
 ADX: <span style="color:#f8fafc;">{latest['ADX']:.1f}</span> (GATE ≥ {adx_min}) &nbsp;|&nbsp;
-MACRO {htf_tf.upper()}: <span style="color:{htf_badge_color};">{htf_badge_txt}</span> — Awaiting aligned 20 EMA strike &amp; strong close.
+MACRO {htf_tf.upper()}: <span style="color:{htf_badge_color};">{htf_badge_txt}</span><br>
+Awaiting discounted 20 EMA strike &amp; rejection wick.
 </div>
 </div>
 """, unsafe_allow_html=True)
+
+    # --- TradingView Pine Script v6 Level Sync ---
+    with st.expander(f"📋 TRADINGVIEW PINE v6 LEVEL SYNC ({pine_dir_txt} BRACKET)", expanded=False):
+        pine_v6_code = f"""//@version=6
+indicator("War Room Levels // {selected_label}", overlay=true)
+hline({pine_entry:.{p_dec}f}, "Entry ({pine_dir_txt})", color=color.new(color.aqua, 15), linestyle=hline.style_solid, linewidth=2)
+hline({pine_sl:.{p_dec}f}, "Stop Loss (-1.0R)", color=color.new(color.red, 10), linestyle=hline.style_dashed, linewidth=2)
+hline({pine_tp:.{p_dec}f}, "Take Profit (+{tp_mult:.1f}R)", color=color.new(color.lime, 10), linestyle=hline.style_dashed, linewidth=2)
+hline({pdh_val:.{p_dec}f}, "PDH Goal Line", color=color.new(color.green, 50), linestyle=hline.style_dotted)
+hline({pdl_val:.{p_dec}f}, "PDL Goal Line", color=color.new(color.maroon, 50), linestyle=hline.style_dotted)"""
+        st.code(pine_v6_code, language="pinescript")
+
+with col_spider:
+    # 6-Axis Confluence Spider Radar (0-100 scale per tactical dimension)
+    bias_bull = in_possession
+    sc_fan = 100.0 if (fan_is_bull == bias_bull) else 35.0
+    sc_htf = 100.0 if (htf_is_bull == bias_bull) else 25.0
+    sc_adx = float(np.clip((float(latest['ADX']) / max(adx_min * 1.6, 1.0)) * 100.0, 10.0, 100.0))
+    di_spread = (float(latest['Plus_DI']) - float(latest['Minus_DI'])) if bias_bull else (float(latest['Minus_DI']) - float(latest['Plus_DI']))
+    sc_di = float(np.clip(50.0 + di_spread * 3.0, 10.0, 100.0))
+    sc_sess = 100.0 if session_ok else 25.0
+    sc_news = 10.0 if sel_news_blocked else 100.0
+
+    radar_vals = [sc_fan, sc_htf, sc_adx, sc_di, sc_sess, sc_news]
+    radar_cats = ["Trend Fan", "HTF Macro", "ADX Vel.", "DI Dom.", "Session", "News Clr"]
+    avg_confluence = float(np.mean(radar_vals))
+
+    if sel_news_blocked:
+        sp_col, sp_fill = T['danger'], f"rgba({T['danger_rgb']}, 0.22)"
+    elif avg_confluence >= 78.0:
+        sp_col, sp_fill = T['secondary'], f"rgba({T['secondary_rgb']}, 0.24)"
+    else:
+        sp_col, sp_fill = T['primary'], f"rgba({T['primary_rgb']}, 0.20)"
+
+    spider_fig = go.Figure()
+    spider_fig.add_trace(go.Scatterpolar(
+        r=radar_vals + [radar_vals[0]],
+        theta=radar_cats + [radar_cats[0]],
+        fill='toself',
+        fillcolor=sp_fill,
+        line=dict(color=sp_col, width=2.2),
+        marker=dict(size=4, color=sp_col),
+        name="Confluence"
+    ))
+    spider_fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        title=dict(
+            text=f"CONFLUENCE RADAR // {avg_confluence:.0f}%",
+            font=dict(family="Orbitron, sans-serif", size=10, color=sp_col),
+            x=0.5
+        ),
+        polar=dict(
+            bgcolor="rgba(6, 12, 26, 0.72)",
+            radialaxis=dict(visible=True, range=[0, 100], showticklabels=False, gridcolor=f"rgba({T['primary_rgb']}, 0.14)"),
+            angularaxis=dict(tickfont=dict(family="JetBrains Mono, monospace", size=9, color="#cbd5e1"), gridcolor=f"rgba({T['primary_rgb']}, 0.14)")
+        ),
+        showlegend=False,
+        margin=dict(l=30, r=30, t=38, b=16),
+        height=225
+    )
+    st.plotly_chart(spider_fig, use_container_width=True, key=f"spider_{pair}_{theme_name}")
 
 with col_defcon:
     adx_val = float(latest['ADX'])
@@ -1716,9 +1868,9 @@ with col_defcon:
     gauge_fig = go.Figure(go.Indicator(
         mode="gauge+number",
         value=round(adx_val, 1),
-        number={'font': {'family': 'JetBrains Mono, monospace', 'size': 28, 'color': '#f8fafc'}},
+        number={'font': {'family': 'JetBrains Mono, monospace', 'size': 26, 'color': '#f8fafc'}},
         title={'text': f"{defcon_lbl}<br><span style='font-size:10px;color:#94a3b8;'>ATR EXPANSION: {atr_ratio:.2f}x</span>",
-               'font': {'family': 'Orbitron, sans-serif', 'size': 11, 'color': defcon_col}},
+               'font': {'family': 'Orbitron, sans-serif', 'size': 10, 'color': defcon_col}},
         gauge={
             'axis': {'range': [0, 50], 'tickcolor': '#475569', 'tickfont': {'size': 9, 'color': '#64748b'}},
             'bar': {'color': defcon_col, 'thickness': 0.30},
@@ -1735,10 +1887,59 @@ with col_defcon:
     ))
     gauge_fig.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=18, r=18, t=42, b=6),
-        height=195
+        margin=dict(l=16, r=16, t=42, b=10),
+        height=225
     )
     st.plotly_chart(gauge_fig, use_container_width=True, key=f"defcon_{pair}_{theme_name}")
+
+# --- AI Assistant Manager Tactical Debrief (Gemini Powered) ---
+ai_col1, ai_col2 = st.columns([1.4, 3.6])
+with ai_col1:
+    run_ai_debrief = st.button(f"🧠 AI MANAGER DEBRIEF ({selected_label.split()[0]})", use_container_width=True)
+with ai_col2:
+    st.caption(
+        f"Synthesizes live structure, PDH/PDL goal lines, News Shield & League Table into a 3-bullet read "
+        f"({'Jamaican Patois' if is_patois else 'Institutional Quant'})."
+    )
+
+if run_ai_debrief:
+    if not GENAI_AVAILABLE:
+        st.warning("`google-genai` package is not installed. Ensure `google-genai` is in `requirements.txt`.")
+    elif not gemini_api_key:
+        st.warning("Add `GEMINI_API_KEY` to Streamlit Cloud Secrets to activate the AI Assistant Manager.")
+    else:
+        with st.spinner("Running tactical pitch analysis..."):
+            try:
+                client = genai.Client(api_key=gemini_api_key)
+                style_instruction = (
+                    "Speak in sharp, authentic Jamaican Patois mixed with elite football/soccer tactical analogies and quant trading discipline."
+                    if is_patois else
+                    "Speak like a ruthless institutional prop-desk risk manager using sharp football/soccer tactical metaphors."
+                )
+                debrief_prompt = (
+                    f"{style_instruction}\n"
+                    f"Give Commander {operator_name} a tight 3-bullet pre-trade tactical debrief (max 110 words total) for {selected_label} on {timeframe} (anchored to {htf_tf}):\n"
+                    f"- Price: {price_fmt} | 20 EMA: {latest['Tempo_20EMA']:.{p_dec}f} | 200 EMA: {latest['Midfield_200EMA']:.{p_dec}f}\n"
+                    f"- Macro {htf_tf} 50 EMA: {htf_badge_txt} | ADX: {latest['ADX']:.1f} (+DI {latest['Plus_DI']:.1f} / -DI {latest['Minus_DI']:.1f}) | RSI: {latest['RSI']:.1f}\n"
+                    f"- Goal Lines: PDH {pdh_val:.{p_dec}f} (+{dist_to_pdh:.1f} {metric_label}), PDL {pdl_val:.{p_dec}f} (-{dist_to_pdl:.1f} {metric_label})\n"
+                    f"- Confluence Score: {avg_confluence:.0f}% | Session: {session_name} ({'ACTIVE' if session_ok else 'OFF-HOURS'}) | News Shield: {news_tile_txt}\n"
+                    f"- Recent Backtest: {sel_stats['net_r']:+.1f} R across {sel_stats['plays']} plays (WR {sel_stats['wr']:.1f}%, PF {sel_stats['pf']:.2f}, Benched: {sel_benched})\n"
+                    f"Output exactly 3 concise bullets: (1) Pitch Structure & Momentum, (2) Key Trap / Goal Line Risk, (3) Manager's Verdict (Strike / Wait / Bench)."
+                )
+                ai_resp = client.models.generate_content(model="gemini-2.5-flash", contents=debrief_prompt)
+                st.session_state[f"ai_debrief_{pair}"] = ai_resp.text
+            except Exception as e:
+                st.error(f"AI Manager Debrief error: {e}")
+
+if f"ai_debrief_{pair}" in st.session_state:
+    st.markdown(f"""
+<div class="ai-debrief-box">
+<div style="font-family:'Orbitron',sans-serif; font-size:0.74rem; font-weight:700; color:{T['primary']}; letter-spacing:0.12em; margin-bottom:6px;">
+🧠 ASSISTANT MANAGER TACTICAL DEBRIEF // {selected_label.upper()}
+</div>
+{st.session_state[f"ai_debrief_{pair}"].replace(chr(10), '<br>')}
+</div>
+""", unsafe_allow_html=True)
 
 # =========================================================
 # 13. Neon Telemetry Pitch Chart (With Goal Lines)
@@ -1803,7 +2004,7 @@ fig.update_layout(
     paper_bgcolor="rgba(3, 7, 18, 0.0)",
     plot_bgcolor="rgba(6, 12, 26, 0.82)",
     xaxis_rangeslider_visible=False,
-    height=600,
+    height=590,
     margin=dict(l=12, r=12, t=26, b=12),
     uirevision=pair,
     font=dict(family="JetBrains Mono, monospace", size=11, color="#94a3b8"),
@@ -1821,7 +2022,7 @@ if not is_crypto:
 st.plotly_chart(fig, use_container_width=True, key=f"pitch_{pair}_{theme_name}")
 
 # =========================================================
-# 14. Quantitative Backtester & Live R-Equity Curve
+# 14. Quantitative Backtester, R-Equity Curve & Monte Carlo Cone
 # =========================================================
 st.write("---")
 st.markdown(f"### 📊 MATCH EXPECTANCY AUDIT: `{selected_label}` [{timeframe.upper()} + {htf_tf.upper()}]")
@@ -1853,34 +2054,90 @@ if not perf_df.empty:
     b3.metric("Net Expectancy", f"{net_r:+.1f} R", delta=f"PF {profit_factor:.2f}" if net_r > 0 else f"-PF {profit_factor:.2f}")
     b4.metric("Max Drawdown", f"{max_dd:.1f} R", f"Target 1:{target_rr:.1f} | {'NO BE' if 'No Breakeven' in trade_management else '+1R BE'}")
 
-    eq_color = T['secondary'] if net_r >= 0 else T['danger']
-    eq_fill = f"rgba({T['secondary_rgb']}, 0.14)" if net_r >= 0 else f"rgba({T['danger_rgb']}, 0.14)"
-    eq_fig = go.Figure()
-    eq_fig.add_trace(go.Scatter(
-        x=list(range(len(equity_series))),
-        y=equity_series,
-        mode='lines+markers',
-        line=dict(color=eq_color, width=2.4),
-        marker=dict(size=5, color=eq_color),
-        fill='tozeroy',
-        fillcolor=eq_fill,
-        name="Cumulative R"
-    ))
-    eq_fig.add_hline(y=0, line_dash="dash", line_color="rgba(148, 163, 184, 0.45)")
-    eq_fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(6, 12, 26, 0.72)",
-        height=220,
-        margin=dict(l=12, r=12, t=26, b=12),
-        title=dict(text="CUMULATIVE R-EQUITY CURVE", font=dict(family="Orbitron, sans-serif", size=11, color=T['primary'])),
-        xaxis_title="Closed Plays",
-        yaxis_title="Net R",
-        font=dict(family="JetBrains Mono, monospace", size=10, color="#94a3b8")
-    )
-    eq_fig.update_xaxes(showgrid=True, gridcolor=f"rgba({T['primary_rgb']}, 0.05)")
-    eq_fig.update_yaxes(showgrid=True, gridcolor=f"rgba({T['primary_rgb']}, 0.05)")
-    st.plotly_chart(eq_fig, use_container_width=True, key=f"eq_{pair}_{theme_name}")
+    eq_col, mc_col = st.columns([1.0, 1.15])
+
+    with eq_col:
+        eq_color = T['secondary'] if net_r >= 0 else T['danger']
+        eq_fill = f"rgba({T['secondary_rgb']}, 0.14)" if net_r >= 0 else f"rgba({T['danger_rgb']}, 0.14)"
+        eq_fig = go.Figure()
+        eq_fig.add_trace(go.Scatter(
+            x=list(range(len(equity_series))),
+            y=equity_series,
+            mode='lines+markers',
+            line=dict(color=eq_color, width=2.4),
+            marker=dict(size=5, color=eq_color),
+            fill='tozeroy',
+            fillcolor=eq_fill,
+            name="Cumulative R"
+        ))
+        eq_fig.add_hline(y=0, line_dash="dash", line_color="rgba(148, 163, 184, 0.45)")
+        eq_fig.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(6, 12, 26, 0.72)",
+            height=265,
+            margin=dict(l=12, r=12, t=30, b=12),
+            title=dict(text="HISTORICAL R-EQUITY CURVE", font=dict(family="Orbitron, sans-serif", size=11, color=T['primary'])),
+            xaxis_title="Closed Plays",
+            yaxis_title="Net R",
+            font=dict(family="JetBrains Mono, monospace", size=10, color="#94a3b8")
+        )
+        eq_fig.update_xaxes(showgrid=True, gridcolor=f"rgba({T['primary_rgb']}, 0.05)")
+        eq_fig.update_yaxes(showgrid=True, gridcolor=f"rgba({T['primary_rgb']}, 0.05)")
+        st.plotly_chart(eq_fig, use_container_width=True, key=f"eq_{pair}_{theme_name}")
+
+    with mc_col:
+        mc_horizon = st.radio("Monte Carlo Horizon", [50, 100], horizontal=True, index=0, key=f"mc_h_{pair}")
+        n_sims = 500
+        rng = np.random.default_rng(42)
+        p_win = float(np.clip(win_rate / 100.0, 0.01, 0.99)) if total_decided > 0 else 0.45
+        draws = rng.random((n_sims, mc_horizon)) < p_win
+        step_mult = np.where(draws, 1.0 + (risk_pct * float(target_rr)), 1.0 - risk_pct)
+        paths = np.empty((n_sims, mc_horizon + 1))
+        paths[:, 0] = account_nav
+        paths[:, 1:] = account_nav * np.cumprod(step_mult, axis=1)
+
+        p10 = np.percentile(paths, 10, axis=0)
+        p50 = np.percentile(paths, 50, axis=0)
+        p90 = np.percentile(paths, 90, axis=0)
+        x_mc = list(range(mc_horizon + 1))
+
+        mc_fig = go.Figure()
+        mc_fig.add_trace(go.Scatter(
+            x=x_mc, y=p90, mode='lines',
+            line=dict(color=T['secondary'], width=1.4, dash='dot'),
+            name=f"90th Pct (${p90[-1]:,.0f})"
+        ))
+        mc_fig.add_trace(go.Scatter(
+            x=x_mc, y=p10, mode='lines',
+            line=dict(color=T['danger'], width=1.4, dash='dot'),
+            fill='tonexty', fillcolor=f"rgba({T['primary_rgb']}, 0.10)",
+            name=f"10th Pct (${p10[-1]:,.0f})"
+        ))
+        mc_fig.add_trace(go.Scatter(
+            x=x_mc, y=p50, mode='lines',
+            line=dict(color=T['primary'], width=2.6),
+            name=f"Median (${p50[-1]:,.0f})"
+        ))
+        mc_fig.add_hline(y=account_nav, line_dash="dash", line_color="rgba(148, 163, 184, 0.4)")
+        mc_fig.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(6, 12, 26, 0.72)",
+            height=228,
+            margin=dict(l=12, r=12, t=30, b=10),
+            title=dict(
+                text=f"MONTE CARLO CONE ({n_sims} SIMS // WR {win_rate:.0f}% @ {risk_pct*100:.1f}% RISK)",
+                font=dict(family="Orbitron, sans-serif", size=10, color=T['primary'])
+            ),
+            xaxis_title="Future Trades",
+            yaxis_title="Account NAV ($)",
+            font=dict(family="JetBrains Mono, monospace", size=10, color="#94a3b8"),
+            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, bgcolor="rgba(0,0,0,0)", font=dict(size=9))
+        )
+        mc_fig.update_xaxes(showgrid=True, gridcolor=f"rgba({T['primary_rgb']}, 0.05)")
+        mc_fig.update_yaxes(showgrid=True, gridcolor=f"rgba({T['primary_rgb']}, 0.05)")
+        st.plotly_chart(mc_fig, use_container_width=True, key=f"mc_{pair}_{mc_horizon}_{theme_name}")
 
     with st.expander(f"🗂️ DETAILED MATCH CALL LOG ({len(perf_df)} PLAYS)", expanded=False):
         st.dataframe(perf_df.drop(columns=['r_numeric']).iloc[::-1], use_container_width=True, hide_index=True)
@@ -1888,16 +2145,36 @@ else:
     st.info(f"No setups triggered during active liquidity windows meeting {timeframe.upper()} + {htf_tf.upper()} alignment.")
 
 # =========================================================
-# 15. Thread-Safe 24/7 Telegram Sentinel Daemon (v5.1 Synced)
+# 15. Thread-Safe 24/7 Telegram Sentinel Daemon (v6.0 Synced)
 # =========================================================
-def run_sentinel_background(bot_token, chat_id):
+@st.cache_resource
+def get_sentinel_state():
+    return {
+        "benched": set(),
+        "auto_bench": True,
+        "rr_target": 1.5,
+        "started": False
+    }
+
+sentinel_state = get_sentinel_state()
+sentinel_state["benched"] = set(benched_pitches)
+sentinel_state["auto_bench"] = bool(auto_bench_losers)
+sentinel_state["rr_target"] = float(target_rr)
+
+def run_sentinel_background(bot_token, chat_id, shared_state):
     alerted_cache = {}
     cfg_15m = MTF_CONFIG["15m"]
-    rr_fixed = 2.0
 
     while True:
         try:
+            rr_live = float(shared_state.get("rr_target", 1.5))
+            use_bench = bool(shared_state.get("auto_bench", True))
+            benched_now = set(shared_state.get("benched", set()))
+
             for lbl, sym in WATCHLIST.items():
+                if use_bench and lbl in benched_now:
+                    continue
+
                 df_ltf = fetch_ticker_raw(sym, "15m", cfg_15m["ltf_period"])
                 df_htf = fetch_ticker_raw(sym, cfg_15m["htf"], cfg_15m["htf_period"])
                 df_t = process_mtf_indicators(df_ltf, df_htf, True, 20, 0.45)
@@ -1924,11 +2201,11 @@ def run_sentinel_background(bot_token, chat_id):
 
                     if is_buy:
                         sl_p = entry_p - stop_d
-                        tp_p = entry_p + (stop_d * rr_fixed)
+                        tp_p = entry_p + (stop_d * rr_live)
                         hdr = "🟢 <b>TARGET LOCK // BUY LONG</b>"
                     else:
                         sl_p = entry_p + stop_d
-                        tp_p = entry_p - (stop_d * rr_fixed)
+                        tp_p = entry_p - (stop_d * rr_live)
                         hdr = "🔴 <b>TARGET LOCK // SELL SHORT</b>"
 
                     msg = (
@@ -1937,9 +2214,9 @@ def run_sentinel_background(bot_token, chat_id):
                         f"⏱️ <b>Session:</b> {sess_name}\n"
                         f"🎯 <b>Entry:</b> <code>{entry_p:.{p_dec_t}f}</code>\n"
                         f"🛑 <b>Stop Loss:</b> <code>{sl_p:.{p_dec_t}f}</code> (-{dist_u:.1f} {m_lbl})\n"
-                        f"🏁 <b>Take Profit:</b> <code>{tp_p:.{p_dec_t}f}</code> (+{dist_u * rr_fixed:.1f} {m_lbl} | 1:{rr_fixed:.1f})\n"
+                        f"🏁 <b>Take Profit:</b> <code>{tp_p:.{p_dec_t}f}</code> (+{dist_u * rr_live:.1f} {m_lbl} | 1:{rr_live:.1f})\n"
                         f"⚡ <b>ADX:</b> {closed_bar['ADX']:.1f} (+DI {closed_bar['Plus_DI']:.0f} / -DI {closed_bar['Minus_DI']:.0f}) | <b>RSI:</b> {closed_bar['RSI']:.1f}\n"
-                        f"🛡️ <b>Protocol:</b> 1.5x ATR Stop | Pure Target/Stop (No BE)"
+                        f"🛡️ <b>Protocol:</b> 1.5x ATR Stop | Auto-Bench Verified"
                     )
                     requests.post(
                         f"https://api.telegram.org/bot{bot_token}/sendMessage",
@@ -1952,12 +2229,7 @@ def run_sentinel_background(bot_token, chat_id):
 
         time.sleep(60)
 
-@st.cache_resource
-def initialize_sentinel(bot_token, chat_id):
-    if bot_token and chat_id:
-        t = threading.Thread(target=run_sentinel_background, args=(bot_token, chat_id), daemon=True)
-        t.start()
-        return True
-    return False
-
-initialize_sentinel(tg_token, tg_chat_id)
+if tg_token and tg_chat_id and not sentinel_state["started"]:
+    sentinel_state["started"] = True
+    t = threading.Thread(target=run_sentinel_background, args=(tg_token, tg_chat_id, sentinel_state), daemon=True)
+    t.start()
