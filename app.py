@@ -12,6 +12,7 @@ import os
 import time
 import json
 import html
+import base64
 import threading
 import requests
 
@@ -19,7 +20,7 @@ import requests
 # 1. Page Configuration & Theme Presets
 # =========================================================
 st.set_page_config(
-    page_title="WAR ROOM // QUANT MISSION CONTROL v5.0",
+    page_title="WAR ROOM // QUANT MISSION CONTROL v5.1",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -158,7 +159,7 @@ if "operator_name" not in st.session_state:
     st.session_state.auto_greet_pending = bool(detected)
 
 # =========================================================
-# 4. Sidebar Command Deck & Visual Switcher
+# 4. Sidebar Command Deck, Dialect & Visual Switcher
 # =========================================================
 st.sidebar.markdown("## ⚡ COMMAND DECK")
 st.sidebar.caption(f"SYNC CYCLE #{refresh_cycle} // TELEMETRY LIVE")
@@ -184,6 +185,8 @@ safe_op_html = html.escape(operator_name.upper())
 theme_name = st.sidebar.selectbox("HUD Color-Way", list(HUD_THEMES.keys()), index=0)
 T = HUD_THEMES[theme_name]
 
+voice_dialect = st.sidebar.selectbox("Voice Briefing Dialect", ["🇯🇲 Jamaican Patois", "🇺🇸 Plain English"], index=0)
+
 st.sidebar.write("---")
 timeframe = st.sidebar.selectbox("Match Timeframe (LTF)", list(MTF_CONFIG.keys()), index=1)
 htf_tf = MTF_CONFIG[timeframe]["htf"]
@@ -198,14 +201,20 @@ trade_management = st.sidebar.selectbox(
     ["No Breakeven (Pure Target/Stop)", "Move to BE at +1.0R"],
     index=0
 )
+# Volatility (1.5x ATR) restored as primary default
 stop_model = st.sidebar.selectbox(
     "Defensive Stop Logic",
-    ["Structural (Recent Swing)", "Volatility (1.5x ATR)"],
+    ["Volatility (1.5x ATR)", "Structural (Recent Swing)"],
     index=0
 )
 
 adx_min = st.sidebar.slider("Velocity Gate: Min ADX", min_value=15, max_value=30, value=20, step=1)
 pullback_atr_depth = st.sidebar.slider("Strike Zone Tolerance (x ATR)", 0.2, 0.8, 0.45, 0.05)
+loss_cooldown_bars = st.sidebar.slider(
+    "Post-Loss Cooldown (Bars)",
+    min_value=0, max_value=8, value=4, step=1,
+    help="Pauses re-entries after a stop-out to avoid chop-zone revenge loops."
+)
 
 st.sidebar.write("---")
 st.sidebar.markdown("### 🛡️ RISK TELEMETRY")
@@ -221,8 +230,8 @@ st.sidebar.caption(
 
 st.sidebar.write("---")
 st.sidebar.markdown("### 📡 SENTINEL LINK")
-tg_token = get_secret_safe("TELEGRAM_BOT_TOKEN")
-tg_chat_id = get_secret_safe("TELEGRAM_CHAT_ID")
+tg_token = get_secret_safe("9147061627:AAHW0mNPH13a-MNBquysnPceFR7WMKv1Pfw")
+tg_chat_id = get_secret_safe("7108814293")
 sentinel_status = "🟢 ARMED (24/7)" if (tg_token and tg_chat_id) else "⚪ STANDBY (Add TG Secrets)"
 st.sidebar.caption(f"TELEGRAM: {sentinel_status}")
 
@@ -233,7 +242,7 @@ if tg_token and tg_chat_id:
                 f"https://api.telegram.org/bot{tg_token}/sendMessage",
                 json={
                     "chat_id": tg_chat_id,
-                    "text": f"⚡ <b>WAR ROOM v5.0 LINK VERIFIED</b>\nOperator: <code>{safe_op_html}</code>\n24/7 MTF Sentinel + Red-Folder Shield armed.",
+                    "text": f"⚡ <b>WAR ROOM v5.1 LINK VERIFIED</b>\nOperator: <code>{safe_op_html}</code>\n24/7 MTF Sentinel + DI Filter armed.",
                     "parse_mode": "HTML"
                 },
                 timeout=10
@@ -624,7 +633,7 @@ Enter your name below to personalize Mission Control telemetry and unlock your l
             st.rerun()
 
 # =========================================================
-# 7. Red-Folder Economic News Shield (ForexFactory Feed)
+# 7. Red-Folder Economic News Shield
 # =========================================================
 est_tz = pytz.timezone("US/Eastern")
 now_est = datetime.now(est_tz)
@@ -764,7 +773,7 @@ def is_session_active(ticker_label):
     return evaluate_session_timing(ticker_label, now_est, timeframe)
 
 # =========================================================
-# 9. Thread-Safe Data & Quantitative MTF Engine
+# 9. Thread-Safe Data & Upgraded MTF Signal Engine (v5.1)
 # =========================================================
 def fetch_ticker_raw(symbol, interval, period):
     try:
@@ -791,11 +800,13 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
 
     df_ltf = df_ltf.copy()
 
+    # Zero-lookahead HTF 50 EMA + Slope Alignment
     if df_htf is not None and len(df_htf) >= 30:
         df_htf = df_htf.copy()
         df_htf['HTF_50EMA'] = df_htf['Close'].ewm(span=50, adjust=False).mean()
-        df_htf['HTF_Bull'] = (df_htf['Close'] > df_htf['HTF_50EMA']).astype(int)
-        df_htf['HTF_Bear'] = (df_htf['Close'] < df_htf['HTF_50EMA']).astype(int)
+        htf_slope = df_htf['HTF_50EMA'] - df_htf['HTF_50EMA'].shift(3)
+        df_htf['HTF_Bull'] = ((df_htf['Close'] > df_htf['HTF_50EMA']) & (htf_slope > 0)).astype(int)
+        df_htf['HTF_Bear'] = ((df_htf['Close'] < df_htf['HTF_50EMA']) & (htf_slope < 0)).astype(int)
         htf_shifted = df_htf[['HTF_50EMA', 'HTF_Bull', 'HTF_Bear']].shift(1)
 
         try:
@@ -816,6 +827,7 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     df['Midfield_200EMA'] = df['Close'].ewm(span=200, adjust=False).mean()
     df['Tempo_20EMA'] = df['Close'].ewm(span=20, adjust=False).mean()
 
+    # Wilder's ATR(14)
     hl = df['High'] - df['Low']
     hc = (df['High'] - df['Close'].shift(1)).abs()
     lc = (df['Low'] - df['Close'].shift(1)).abs()
@@ -823,6 +835,7 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     df['ATR_14'] = tr.ewm(alpha=1/14, adjust=False).mean()
     df['ATR_BASE'] = df['ATR_14'].rolling(50, min_periods=14).mean()
 
+    # Wilder's Directional Movement (+DI / -DI) & ADX(14)
     up_move = df['High'] - df['High'].shift(1)
     down_move = df['Low'].shift(1) - df['Low']
     plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
@@ -831,39 +844,51 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     tr_smooth = tr.ewm(alpha=1/14, adjust=False).mean()
     plus_di = 100 * (pd.Series(plus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr_smooth)
     minus_di = 100 * (pd.Series(minus_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / tr_smooth)
-    dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)).fillna(0)
+    df['Plus_DI'] = plus_di.fillna(0)
+    df['Minus_DI'] = minus_di.fillna(0)
+    dx = 100 * ((df['Plus_DI'] - df['Minus_DI']).abs() / (df['Plus_DI'] + df['Minus_DI']).replace(0, np.nan)).fillna(0)
     df['ADX'] = dx.ewm(alpha=1/14, adjust=False).mean().fillna(0)
 
+    # Wilder's RSI(14)
     delta = df['Close'].diff()
     gain = delta.where(delta > 0, 0.0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.where(delta < 0, 0.0)).ewm(alpha=1/14, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
     df['RSI'] = (100 - (100 / (1 + rs))).fillna(50)
 
+    # 200 EMA Slope + Squad EMA Fan Alignment
     slope_diff = df['Midfield_200EMA'] - df['Midfield_200EMA'].shift(5)
     df['EMA200_Slope_Bull'] = slope_diff > (df['ATR_14'] * 0.02)
     df['EMA200_Slope_Bear'] = slope_diff < -(df['ATR_14'] * 0.02)
+    fan_bull = df['Tempo_20EMA'] > df['Midfield_200EMA']
+    fan_bear = df['Tempo_20EMA'] < df['Midfield_200EMA']
 
+    # ATR Pullback + Strong Confirmation Close
     box_buffer = df['ATR_14'] * pb_atr_depth
-    bull_pullback = (df['Low'] <= df['Tempo_20EMA'] + box_buffer) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer)
-    bear_rally = (df['High'] >= df['Tempo_20EMA'] - box_buffer) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer)
+    bull_pullback = (df['Low'] <= df['Tempo_20EMA'] + box_buffer) & (df['Close'] > df['Tempo_20EMA'])
+    bear_rally = (df['High'] >= df['Tempo_20EMA'] - box_buffer) & (df['Close'] < df['Tempo_20EMA'])
 
-    body_size = (df['Close'] - df['Open']).abs()
-    lower_wick = df[['Open', 'Close']].min(axis=1) - df['Low']
-    upper_wick = df['High'] - df[['Open', 'Close']].max(axis=1)
+    candle_range = (df['High'] - df['Low']).replace(0, np.nan)
+    close_pos = ((df['Close'] - df['Low']) / candle_range).fillna(0.5)
+    bull_rejection = (df['Close'] > df['Open']) & (close_pos >= 0.55)
+    bear_rejection = (df['Close'] < df['Open']) & (close_pos <= 0.45)
 
-    bull_rejection = (lower_wick >= body_size * 0.35) | (df['Close'] > df['Open'])
-    bear_rejection = (upper_wick >= body_size * 0.35) | (df['Close'] < df['Open'])
-
+    # Directional ADX Velocity (+DI / -DI Aligned)
     has_velocity = df['ADX'] >= adx_threshold
-    bull_structure = (df['Close'] > df['Midfield_200EMA']) & df['EMA200_Slope_Bull'] & has_velocity
-    bear_structure = (df['Close'] < df['Midfield_200EMA']) & df['EMA200_Slope_Bear'] & has_velocity
+    bull_structure = (
+        (df['Close'] > df['Midfield_200EMA']) & fan_bull & df['EMA200_Slope_Bull']
+        & has_velocity & (df['Plus_DI'] > df['Minus_DI'])
+    )
+    bear_structure = (
+        (df['Close'] < df['Midfield_200EMA']) & fan_bear & df['EMA200_Slope_Bear']
+        & has_velocity & (df['Minus_DI'] > df['Plus_DI'])
+    )
 
     htf_long_ok = df['HTF_Bull'] if enforce_htf else True
     htf_short_ok = df['HTF_Bear'] if enforce_htf else True
 
-    df['Striker_Buy'] = bull_structure & bull_pullback & bull_rejection & (df['RSI'] >= 40) & (df['RSI'] <= 65) & htf_long_ok
-    df['Striker_Sell'] = bear_structure & bear_rally & bear_rejection & (df['RSI'] >= 35) & (df['RSI'] <= 60) & htf_short_ok
+    df['Striker_Buy'] = bull_structure & bull_pullback & bull_rejection & (df['RSI'] >= 42) & (df['RSI'] <= 62) & htf_long_ok
+    df['Striker_Sell'] = bear_structure & bear_rally & bear_rejection & (df['RSI'] >= 38) & (df['RSI'] <= 58) & htf_short_ok
 
     return df
 
@@ -882,7 +907,6 @@ def compute_stop_distance(df, idx, is_long, is_usd_unit, pip_scale, stop_type):
     return max(row['ATR_14'] * 1.5, min_floor)
 
 def compute_goal_lines(df):
-    """Computes Previous Completed Day High (PDH) and Low (PDL)."""
     try:
         dates = df.index.normalize()
         unique_days = dates.unique()
@@ -896,11 +920,15 @@ def compute_goal_lines(df):
     look = df.tail(min(len(df), 96))
     return float(look['High'].max()), float(look['Low'].min())
 
-def calculate_historical_performance(df, ticker_label, tf_label, is_usd_unit, pip_scale, p_dec, metric_label, rr_target, management_mode, stop_type):
+def calculate_historical_performance(
+    df, ticker_label, tf_label, is_usd_unit, pip_scale, p_dec, metric_label,
+    rr_target, management_mode, stop_type, cooldown_bars=4
+):
     trades = []
     in_trade = False
     active = {}
     use_be = ("Move to BE" in management_mode)
+    cooldown_until = -1
 
     for i in range(50, len(df)):
         row = df.iloc[i]
@@ -920,6 +948,8 @@ def calculate_historical_performance(df, ticker_label, tf_label, is_usd_unit, pi
                         f"Risk ({metric_label})": active['risk'], "Result": res, "R-Return": f"{r_val:+.1f} R",
                         "r_numeric": r_val
                     })
+                    if res == "LOSS":
+                        cooldown_until = i + cooldown_bars
                     in_trade = False
                 elif row['High'] >= active['tp']:
                     trades.append({
@@ -944,6 +974,8 @@ def calculate_historical_performance(df, ticker_label, tf_label, is_usd_unit, pi
                         f"Risk ({metric_label})": active['risk'], "Result": res, "R-Return": f"{r_val:+.1f} R",
                         "r_numeric": r_val
                     })
+                    if res == "LOSS":
+                        cooldown_until = i + cooldown_bars
                     in_trade = False
                 elif row['Low'] <= active['tp']:
                     trades.append({
@@ -953,6 +985,9 @@ def calculate_historical_performance(df, ticker_label, tf_label, is_usd_unit, pi
                         "r_numeric": rr_target
                     })
                     in_trade = False
+            continue
+
+        if i < cooldown_until:
             continue
 
         session_valid, _ = evaluate_session_timing(ticker_label, row.name, tf_label)
@@ -1020,7 +1055,6 @@ for label, df_item in market_data.items():
     news_blocked, ev_item, ev_mins = evaluate_news_shield(sym, red_news_events, now_utc)
     shield_trip = enforce_news_shield and news_blocked
 
-    # Ticker Tape entry
     lookback = min(len(df_item) - 1, 24)
     ref_close = df_item['Close'].iloc[-1 - lookback]
     pct_chg = ((latest['Close'] - ref_close) / max(ref_close, 1e-9)) * 100.0
@@ -1031,12 +1065,10 @@ for label, df_item in market_data.items():
         f'<span style="color:{chg_color};">{arrow} {pct_chg:+.2f}%</span></span>'
     )
 
-    # Possession count
     in_poss_tmp = bool(latest['Close'] > latest['Midfield_200EMA'])
     if in_poss_tmp:
         bull_pitch_count += 1
 
-    # Power Ranking score
     atr_safe = max(float(latest['ATR_14']), 1e-9)
     z_score = float(np.clip(((latest['Close'] - latest['Tempo_20EMA']) / atr_safe) * 12.0 + (latest['RSI'] - 50.0) * 0.45, -35, 35))
     base_c, quote_c = CURRENCY_LEGS.get(sym, (None, None))
@@ -1066,7 +1098,7 @@ for label, df_item in market_data.items():
         else:
             status = "⏸️ SELL (OFF-HRS)"
 
-    htf_state = "🟢 BULL" if bool(latest.get('HTF_Bull', False)) else "🔴 BEAR"
+    htf_state = "🟢 BULL" if bool(latest.get('HTF_Bull', False)) else ("🔴 BEAR" if bool(latest.get('HTF_Bear', False)) else "⚪ FLAT")
     sl_display = f"${stop_units_tmp:.1f} USD" if is_usd_unit else f"{stop_units_tmp:.1f} Pips"
     news_col = f"🚨 {ev_item['country']} ({int(ev_mins)}m)" if news_blocked and ev_item else "🟢 CLEAR"
 
@@ -1082,9 +1114,9 @@ for label, df_item in market_data.items():
         "Defensive SL": sl_display
     })
 
-    # League Table Backtest Summary across entire roster
     bt_df = calculate_historical_performance(
-        df_item, label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label, target_rr, trade_management, stop_model
+        df_item, label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label,
+        target_rr, trade_management, stop_model, loss_cooldown_bars
     )
     if not bt_df.empty:
         comp = bt_df[bt_df['Result'].isin(['WIN', 'LOSS', 'SCRATCH'])]
@@ -1109,7 +1141,6 @@ for label, df_item in market_data.items():
             "Net R": round(n_r, 1)
         })
 
-# Correlated Exposure Check
 locked_legs = {}
 for lbl in active_buys + active_sells:
     b_c, q_c = CURRENCY_LEGS.get(WATCHLIST[lbl], (None, None))
@@ -1119,7 +1150,7 @@ for lbl in active_buys + active_sells:
 correlated_warnings = [f"{leg} ({', '.join(pairs)})" for leg, pairs in locked_legs.items() if len(pairs) >= 2]
 
 # =========================================================
-# 11. Top Strip: Bloomberg Ticker Tape + Operator HUD Header
+# 11. Top Strip: Ticker Tape, Header, Clocks, Breadth & Voice
 # =========================================================
 ticker_html = "".join(ticker_items)
 st.markdown(f"""
@@ -1146,13 +1177,12 @@ ANCHOR: {htf_tf.upper()} 50 EMA &nbsp;|&nbsp;
 OPERATOR: {safe_op_html} // CLEARANCE ALPHA
 </span>
 <span class="hud-chip" style="background: rgba({T['primary_rgb']}, 0.14); color: {T['primary']}; border: 1px solid {T['primary']};">
-HUD v5.0
+HUD v5.1
 </span>
 </div>
 </div>
 """, unsafe_allow_html=True)
 
-# --- Global Liquidity Clocks ---
 fx_weekend = is_fx_weekend(now_est)
 clock_defs = [
     ("SYDNEY", "Australia/Sydney", 8, 17),
@@ -1175,7 +1205,6 @@ for city, tz_name, open_h, close_h in clock_defs:
     )
 st.markdown(f'<div class="clock-grid">{"".join(clock_pods_html)}</div>', unsafe_allow_html=True)
 
-# --- Possession Breadth Bar + Power Ranking + Quant Kernel Console ---
 total_pitches = max(len(market_data), 1)
 bull_pct = int(round((bull_pitch_count / total_pitches) * 100))
 bear_pct = 100 - bull_pct
@@ -1234,36 +1263,87 @@ with col_meta_r:
     st.markdown(f"""
 <div class="kernel-console">
 <div><span class="kernel-line-pri">[SYS // {now_est.strftime('%H:%M:%S EST')}]</span> AUTH VERIFIED &gt; OPERATOR <b>{safe_op_html}</b></div>
-<div><span class="kernel-line-ok">[MTF // SYNC #{refresh_cycle:03d}]</span> {len(market_data)} PITCHES &gt; {timeframe.upper()} + {htf_tf.upper()} 50 EMA</div>
+<div><span class="kernel-line-ok">[MTF // SYNC #{refresh_cycle:03d}]</span> {len(market_data)} PITCHES &gt; {timeframe.upper()} + {htf_tf.upper()} 50 EMA + DI GATE</div>
 <div><span class="{news_kernel_cls}">[NEWS // SHIELD]</span> {news_kernel_txt}</div>
-<div><span class="kernel-line-pri">[RADAR // LOCKS]</span> {lock_summary} &gt; ADX GATE ≥ {adx_min}</div>
+<div><span class="kernel-line-pri">[RADAR // LOCKS]</span> {lock_summary} &gt; ADX ≥ {adx_min} | COOLDOWN {loss_cooldown_bars}B</div>
 <div><span class="{corr_cls}">[RISK // GUARD]</span> {corr_line}</div>
 </div>
 """, unsafe_allow_html=True)
 
-# --- Synthesized Boot Hum + Sonar Ping + Personalized Visitor Voice Welcome ---
-if active_buys or active_sells:
-    signal_speech = []
-    if active_buys:
-        signal_speech.append(f"Buy lock detected on {', '.join(active_buys)}")
-    if active_sells:
-        signal_speech.append(f"Sell lock detected on {', '.join(active_sells)}")
-    status_line = ". ".join(signal_speech) + "."
+# --- Dual-Dialect Voice Briefing (Jamaican Patois / Plain English + Optional ElevenLabs Studio) ---
+is_patois = "Jamaican" in voice_dialect
+
+if is_patois:
+    if active_buys or active_sells:
+        sig_parts = []
+        if active_buys:
+            sig_parts.append(f"Wi have buy lock pon {', '.join(active_buys)}")
+        if active_sells:
+            sig_parts.append(f"Wi have sell lock pon {', '.join(active_sells)}")
+        status_line = ". ".join(sig_parts) + ". Check di levels dem before yuh strike."
+    else:
+        status_line = "Di radar clean right now. Hold di ball, nuh rush no play."
+
+    news_voice_line = ""
+    if next_red_ev is not None and next_red_mins <= 60:
+        news_voice_line = f" Watch out, heavy {next_red_ev['country']} news, {next_red_ev['title']}, a drop inna {max(int(next_red_mins), 0)} minutes."
+
+    welcome_script = (
+        f"Wah gwaan {operator_name}, big up yuhself. Welcome back to di Tactical War Room. "
+        f"Telemetry live pon di {timeframe} pitch, locked in wid di {htf_tf} macro trend. "
+        f"Right now di market a run {bull_pct} percent bullish across {len(market_data)} instruments. "
+        f"{status_line}{news_voice_line}"
+    )
 else:
-    status_line = "Radar sweep is clean. Standing by in patient possession."
+    if active_buys or active_sells:
+        sig_parts = []
+        if active_buys:
+            sig_parts.append(f"Buy lock detected on {', '.join(active_buys)}")
+        if active_sells:
+            sig_parts.append(f"Sell lock detected on {', '.join(active_sells)}")
+        status_line = ". ".join(sig_parts) + ". Verify risk parameters before execution."
+    else:
+        status_line = "Radar sweep is clean. Standing by in patient possession."
 
-news_voice_line = ""
-if next_red_ev is not None and next_red_mins <= 60:
-    news_voice_line = f" Caution: high impact {next_red_ev['country']} news, {next_red_ev['title']}, is {max(int(next_red_mins), 0)} minutes away."
+    news_voice_line = ""
+    if next_red_ev is not None and next_red_mins <= 60:
+        news_voice_line = f" Caution: high-impact {next_red_ev['country']} news, {next_red_ev['title']}, drops in {max(int(next_red_mins), 0)} minutes."
 
-welcome_script = (
-    f"Clearance verified. Welcome to the Tactical War Room, {operator_name}. "
-    f"Multi-timeframe telemetry is live on the {timeframe} pitch, "
-    f"anchored to the {htf_tf} macro trend. "
-    f"Market possession is {bull_pct} percent bullish across {len(market_data)} instruments. "
-    f"{status_line}{news_voice_line}"
-)
+    welcome_script = (
+        f"Clearance verified. Welcome back to the Tactical War Room, {operator_name}. "
+        f"Multi-timeframe telemetry is live on the {timeframe} pitch, anchored to the {htf_tf} macro trend. "
+        f"Market possession is {bull_pct} percent bullish across {len(market_data)} instruments. "
+        f"{status_line}{news_voice_line}"
+    )
 
+el_api_key = get_secret_safe("sk_d0849bbc8a3ceadb5be689b0cc96c957207e2e8cda021696")
+if is_patois:
+    active_voice_id = get_secret_safe("WYVniJaavJI7evLoE5Xn") or get_secret_safe("RwxnXycZivqX0ua10Yoh")
+else:
+    active_voice_id = get_secret_safe("7S3KNdLDL7aRgBVRQb1z")
+
+@st.cache_data(ttl=120)
+def synthesize_elevenlabs_b64(text_payload, api_key, voice_id):
+    if not (api_key and voice_id):
+        return ""
+    try:
+        r = requests.post(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+            headers={"xi-api-key": api_key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
+            json={
+                "text": text_payload,
+                "model_id": "eleven_multilingual_v2",
+                "voice_settings": {"stability": 0.45, "similarity_boost": 0.80, "style": 0.35}
+            },
+            timeout=15
+        )
+        if r.status_code == 200 and r.content:
+            return base64.b64encode(r.content).decode("utf-8")
+    except Exception:
+        pass
+    return ""
+
+audio_b64 = synthesize_elevenlabs_b64(welcome_script, el_api_key, active_voice_id) if (el_api_key and active_voice_id) else ""
 safe_voice_json = json.dumps(welcome_script)
 has_live_lock = bool(active_buys or active_sells)
 should_auto_speak = bool(st.session_state.get("auto_greet_pending", False))
@@ -1272,6 +1352,11 @@ if should_auto_speak:
 
 with st.sidebar:
     st.write("---")
+    if is_patois:
+        btn_tag = "🇯🇲 STUDIO JAMAICAN" if audio_b64 else "🇯🇲 PATOIS BRIEFING"
+    else:
+        btn_tag = "🇺🇸 STUDIO ENGLISH" if audio_b64 else "🇺🇸 ENGLISH BRIEFING"
+
     components.html(f"""
     <style>
         body {{ margin: 0; padding: 0; background: transparent; }}
@@ -1285,7 +1370,7 @@ with st.sidebar:
             font-family: 'Orbitron', monospace, sans-serif;
             font-size: 11px;
             font-weight: 700;
-            letter-spacing: 1.3px;
+            letter-spacing: 1.2px;
             cursor: pointer;
             text-transform: uppercase;
             box-shadow: 0 0 14px rgba({T['primary_rgb']}, 0.24);
@@ -1297,11 +1382,14 @@ with st.sidebar:
             box-shadow: 0 0 22px rgba({T['secondary_rgb']}, 0.45);
         }}
     </style>
-    <button class="voice-btn" onclick="triggerBriefing(true)">🔊 GREET {safe_op_html} + SONAR</button>
+    <button class="voice-btn" onclick="triggerBriefing(true)">🔊 {btn_tag}</button>
     <script>
         const message = {safe_voice_json};
+        const audioB64 = "{audio_b64}";
+        const isPatois = {"true" if is_patois else "false"};
         const autoPlay = {"true" if should_auto_speak else "false"};
         const hasLock = {"true" if has_live_lock else "false"};
+        let currentAudio = null;
 
         function playSynthFX(withSonar) {{
             try {{
@@ -1309,7 +1397,6 @@ with st.sidebar:
                 if (!AudioCtx) return;
                 const ctx = new AudioCtx();
                 const now = ctx.currentTime;
-
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.type = 'triangle';
@@ -1322,7 +1409,6 @@ with st.sidebar:
                 gain.connect(ctx.destination);
                 osc.start(now);
                 osc.stop(now + 0.45);
-
                 if (withSonar) {{
                     const ping = ctx.createOscillator();
                     const pGain = ctx.createGain();
@@ -1341,22 +1427,40 @@ with st.sidebar:
 
         function triggerBriefing(manualClick) {{
             if (manualClick) playSynthFX(hasLock);
+            if (audioB64) {{
+                if (currentAudio) currentAudio.pause();
+                currentAudio = new Audio("data:audio/mpeg;base64," + audioB64);
+                currentAudio.play().catch(() => {{}});
+                return;
+            }}
             if (!('speechSynthesis' in window)) return;
             window.speechSynthesis.cancel();
             const utter = new SpeechSynthesisUtterance(message);
             const voices = window.speechSynthesis.getVoices();
-            const preferred = voices.find(v =>
-                /Google US English|Microsoft Guy|Microsoft Aria|Samantha|Daniel/i.test(v.name)
-            ) || voices.find(v => v.lang && v.lang.startsWith('en'));
+            let preferred = null;
+            if (isPatois) {{
+                preferred =
+                    voices.find(v => /en[-_]JM/i.test(v.lang)) ||
+                    voices.find(v => /en[-_]GB/i.test(v.lang) && /Male|Daniel|Ryan|George/i.test(v.name)) ||
+                    voices.find(v => /en[-_]GB/i.test(v.lang)) ||
+                    voices.find(v => v.lang && v.lang.startsWith('en'));
+                utter.rate = 0.93;
+                utter.pitch = 0.84;
+            }} else {{
+                preferred =
+                    voices.find(v => /Google US English|Microsoft Guy|Microsoft Aria|Samantha|Alex/i.test(v.name)) ||
+                    voices.find(v => /en[-_]US/i.test(v.lang)) ||
+                    voices.find(v => v.lang && v.lang.startsWith('en'));
+                utter.rate = 1.02;
+                utter.pitch = 0.92;
+            }}
             if (preferred) utter.voice = preferred;
-            utter.rate = 1.02;
-            utter.pitch = 0.88;
             utter.volume = 1.0;
             window.speechSynthesis.speak(utter);
         }}
 
         if (autoPlay) {{
-            if (window.speechSynthesis.getVoices().length > 0) {{
+            if (audioB64 || window.speechSynthesis.getVoices().length > 0) {{
                 triggerBriefing(false);
             }} else {{
                 window.speechSynthesis.onvoiceschanged = () => triggerBriefing(false);
@@ -1365,7 +1469,7 @@ with st.sidebar:
     </script>
     """, height=48)
 
-# --- Live Lock Banners, Radar Table, Red-Folder Calendar & League Table ---
+# --- Live Lock Banners, Radar Table, League Table & News Shield ---
 if active_buys or active_sells:
     alert_parts = []
     if active_buys:
@@ -1376,7 +1480,7 @@ if active_buys or active_sells:
     if correlated_warnings:
         st.warning(f"⚠️ **CORRELATED EXPOSURE GUARD:** Stacked signals on {', '.join(correlated_warnings)} — halve risk size if taking both.")
 else:
-    st.info(f"🛰️ **RADAR SWEEP CLEAN:** Standing by for `{timeframe.upper()}` rejection + `{htf_tf.upper()}` macro alignment.")
+    st.info(f"🛰️ **RADAR SWEEP CLEAN:** Standing by for `{timeframe.upper()}` rejection + `{htf_tf.upper()}` macro alignment + directional DI.")
 
 with st.expander("📡 ALL-PITCH RADAR MATRIX", expanded=True):
     radar_df = pd.DataFrame(radar_records)
@@ -1387,7 +1491,7 @@ with st.expander("📡 ALL-PITCH RADAR MATRIX", expanded=True):
 
 tab_col1, tab_col2 = st.columns([1.25, 1.0])
 with tab_col1:
-    with st.expander(f"🏆 LEAGUE TABLE // ALL-PITCH EXPECTANCY LEADERBOARD ({timeframe.upper()})", expanded=False):
+    with st.expander(f"🏆 LEAGUE TABLE // ALL-PITCH EXPECTANCY LEADERBOARD ({timeframe.upper()})", expanded=True):
         if league_records:
             lg_df = pd.DataFrame(league_records).sort_values(by="Net R", ascending=False)
             lg_df["Net R"] = lg_df["Net R"].apply(lambda x: f"{x:+.1f} R")
@@ -1430,6 +1534,7 @@ sel_shield_trip = enforce_news_shield and sel_news_blocked
 is_jpy, is_crypto, is_gold, is_usd_unit, p_dec, pip_scale, metric_label = get_asset_specs(pair)
 in_possession = bool(latest['Close'] > latest['Midfield_200EMA'])
 htf_is_bull = bool(latest.get('HTF_Bull', False))
+htf_is_bear = bool(latest.get('HTF_Bear', False))
 pdh_val, pdl_val = compute_goal_lines(df)
 
 stop_distance_price = compute_stop_distance(df, len(df) - 1, in_possession, is_usd_unit, pip_scale, stop_model)
@@ -1460,7 +1565,13 @@ else:
 price_fmt = f"{latest['Close']:.{p_dec}f}"
 status_color = T['secondary'] if in_possession else T['danger']
 status_text = "POSSESSION // ATTACKING" if in_possession else "DEFENDING // COUNTER"
-htf_badge_color = T['secondary'] if htf_is_bull else T['danger']
+
+if htf_is_bull:
+    htf_badge_color, htf_badge_rgb, htf_badge_txt = T['secondary'], T['secondary_rgb'], "BULLISH"
+elif htf_is_bear:
+    htf_badge_color, htf_badge_rgb, htf_badge_txt = T['danger'], T['danger_rgb'], "BEARISH"
+else:
+    htf_badge_color, htf_badge_rgb, htf_badge_txt = "#94a3b8", "148, 163, 184", "FLAT / CHOP"
 
 st.markdown(f"""
 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 0.85rem;">
@@ -1469,8 +1580,8 @@ PITCH FOCUS: <span style="color:{T['primary']};">{selected_label}</span>
 <span style="font-size: 0.85rem; color: #64748b;">[{timeframe.upper()}]</span>
 </h2>
 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-<span class="hud-chip" style="background: rgba({T['secondary_rgb'] if htf_is_bull else T['danger_rgb']}, 0.12); color: {htf_badge_color}; border: 1px solid {htf_badge_color};">
-MACRO {htf_tf.upper()}: {'BULLISH' if htf_is_bull else 'BEARISH'}
+<span class="hud-chip" style="background: rgba({htf_badge_rgb}, 0.12); color: {htf_badge_color}; border: 1px solid {htf_badge_color};">
+MACRO {htf_tf.upper()}: {htf_badge_txt}
 </span>
 <span class="hud-chip" style="background: rgba({T['secondary_rgb'] if in_possession else T['danger_rgb']}, 0.12); color: {status_color}; border: 1px solid {status_color};">
 {status_text}
@@ -1481,12 +1592,13 @@ MACRO {htf_tf.upper()}: {'BULLISH' if htf_is_bull else 'BEARISH'}
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Live Market Price", price_fmt)
-c2.metric("ADX Velocity", f"{latest['ADX']:.1f}", delta="TRENDING" if latest['ADX'] >= adx_min else "-CHOP ZONE")
+c2.metric("ADX Velocity", f"{latest['ADX']:.1f}", delta=f"+DI {latest['Plus_DI']:.0f} / -DI {latest['Minus_DI']:.0f}")
 c3.metric("Defensive Stop", f"{stop_metric:.1f} {metric_label}", f"Target: +{stop_metric * target_rr:.1f} (1:{target_rr})")
 c4.metric(f"Strict Size ({risk_pct*100:.1f}%)", sizing_label, f"Margin: ${required_margin:,.2f}")
 
-# --- Squad Alignment Strip (Tactical Confluence Row) ---
-above_tempo = bool(latest['Close'] >= latest['Tempo_20EMA'])
+# --- Squad Alignment Strip ---
+fan_is_bull = bool(latest['Tempo_20EMA'] > latest['Midfield_200EMA'])
+di_is_bull = bool(latest['Plus_DI'] > latest['Minus_DI'])
 dist_to_pdh = (pdh_val - latest['Close']) / pip_scale
 dist_to_pdl = (latest['Close'] - pdl_val) / pip_scale
 news_tile_txt = f"🚨 LOCKED ({int(sel_news_mins)}m)" if sel_news_blocked and sel_news_ev else "🟢 CLEAR"
@@ -1494,9 +1606,9 @@ news_tile_col = T['danger'] if sel_news_blocked else T['secondary']
 
 st.markdown(f"""
 <div class="squad-grid">
-<div class="squad-tile"><div class="squad-lbl">Tempo (20 EMA)</div><div class="squad-val" style="color:{T['secondary'] if above_tempo else T['danger']};">{'ABOVE // BULL' if above_tempo else 'BELOW // BEAR'}</div></div>
-<div class="squad-tile"><div class="squad-lbl">Midfield (200 EMA)</div><div class="squad-val" style="color:{status_color};">{'POSSESSION' if in_possession else 'DEFENDING'}</div></div>
-<div class="squad-tile"><div class="squad-lbl">Macro ({htf_tf.upper()} 50)</div><div class="squad-val" style="color:{htf_badge_color};">{'ALIGNED BULL' if htf_is_bull else 'ALIGNED BEAR'}</div></div>
+<div class="squad-tile"><div class="squad-lbl">EMA Fan (20 vs 200)</div><div class="squad-val" style="color:{T['secondary'] if fan_is_bull else T['danger']};">{'BULL STACK' if fan_is_bull else 'BEAR STACK'}</div></div>
+<div class="squad-tile"><div class="squad-lbl">DI Momentum</div><div class="squad-val" style="color:{T['secondary'] if di_is_bull else T['danger']};">{'+DI DOMINANT' if di_is_bull else '-DI DOMINANT'}</div></div>
+<div class="squad-tile"><div class="squad-lbl">Macro ({htf_tf.upper()} Slope)</div><div class="squad-val" style="color:{htf_badge_color};">{htf_badge_txt}</div></div>
 <div class="squad-tile"><div class="squad-lbl">Goal Lines (PDH / PDL)</div><div class="squad-val" style="color:{T['primary']};">+{dist_to_pdh:.1f} / -{dist_to_pdl:.1f} {metric_label}</div></div>
 <div class="squad-tile"><div class="squad-lbl">Red-Folder Shield</div><div class="squad-val" style="color:{news_tile_col};">{news_tile_txt}</div></div>
 </div>
@@ -1519,7 +1631,7 @@ with col_dir:
 </div>
 <div style="font-family:'JetBrains Mono',monospace; font-size:0.80rem; color:#e2e8f0; margin-top:8px; line-height:1.6;">
 EVENT: <b>[{sel_news_ev['country']}] {html.escape(sel_news_ev['title'])}</b> ({sel_news_ev['time_est']})<br>
-WINDOW: {int(sel_news_mins)} minutes from release — High-volatility whip risk. Wait until post-release structure settles.
+WINDOW: {int(sel_news_mins)} minutes from release — High-volatility whip risk. Wait for post-release structure.
 </div>
 </div>
 """, unsafe_allow_html=True)
@@ -1539,7 +1651,7 @@ WINDOW: {int(sel_news_mins)} minutes from release — High-volatility whip risk.
 <div class="directive-cell"><div class="directive-label">Risk Size</div><div class="directive-val" style="color:{T['primary']};">{sizing_label}</div></div>
 </div>
 <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.76rem; color: #cbd5e1; margin-top: 10px;">
-{htf_tf.upper()} 50 EMA ALIGNED // ADX {latest['ADX']:.1f} // {mgmt_note}
+{htf_tf.upper()} SLOPE + +DI CONFIRMED // ADX {latest['ADX']:.1f} // {mgmt_note}
 </div>
 </div>
 """, unsafe_allow_html=True)
@@ -1563,7 +1675,7 @@ WINDOW: {int(sel_news_mins)} minutes from release — High-volatility whip risk.
 <div class="directive-cell"><div class="directive-label">Risk Size</div><div class="directive-val" style="color:{T['primary']};">{sizing_label}</div></div>
 </div>
 <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.76rem; color: #cbd5e1; margin-top: 10px;">
-{htf_tf.upper()} 50 EMA ALIGNED // ADX {latest['ADX']:.1f} // {mgmt_note}
+{htf_tf.upper()} SLOPE + -DI CONFIRMED // ADX {latest['ADX']:.1f} // {mgmt_note}
 </div>
 </div>
 """, unsafe_allow_html=True)
@@ -1582,7 +1694,7 @@ WINDOW: {int(sel_news_mins)} minutes from release — High-volatility whip risk.
 OPERATOR: <span style="color:#f8fafc;">{safe_op_html}</span> &nbsp;|&nbsp;
 SESSION: <span style="color:#f8fafc;">{session_name}</span> ({'ACTIVE' if session_ok else 'OFF-HOURS'})<br>
 ADX: <span style="color:#f8fafc;">{latest['ADX']:.1f}</span> (GATE ≥ {adx_min}) &nbsp;|&nbsp;
-MACRO {htf_tf.upper()}: <span style="color:{htf_badge_color};">{'BULLISH' if htf_is_bull else 'BEARISH'}</span> — Awaiting 20 EMA strike &amp; rejection wick.
+MACRO {htf_tf.upper()}: <span style="color:{htf_badge_color};">{htf_badge_txt}</span> — Awaiting aligned 20 EMA strike &amp; strong close.
 </div>
 </div>
 """, unsafe_allow_html=True)
@@ -1715,7 +1827,8 @@ st.write("---")
 st.markdown(f"### 📊 MATCH EXPECTANCY AUDIT: `{selected_label}` [{timeframe.upper()} + {htf_tf.upper()}]")
 
 perf_df = calculate_historical_performance(
-    df, selected_label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label, target_rr, trade_management, stop_model
+    df, selected_label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label,
+    target_rr, trade_management, stop_model, loss_cooldown_bars
 )
 
 if not perf_df.empty:
@@ -1775,7 +1888,7 @@ else:
     st.info(f"No setups triggered during active liquidity windows meeting {timeframe.upper()} + {htf_tf.upper()} alignment.")
 
 # =========================================================
-# 15. Thread-Safe 24/7 Telegram Sentinel Daemon
+# 15. Thread-Safe 24/7 Telegram Sentinel Daemon (v5.1 Synced)
 # =========================================================
 def run_sentinel_background(bot_token, chat_id):
     alerted_cache = {}
@@ -1805,7 +1918,7 @@ def run_sentinel_background(bot_token, chat_id):
 
                 if (is_buy or is_sell) and sess_ok:
                     _, _, _, is_usd, p_dec_t, scale_t, m_lbl = get_asset_specs(sym)
-                    stop_d = compute_stop_distance(df_t, closed_idx, is_buy, is_usd, scale_t, "Structural")
+                    stop_d = compute_stop_distance(df_t, closed_idx, is_buy, is_usd, scale_t, "Volatility (1.5x ATR)")
                     entry_p = closed_bar['Close']
                     dist_u = stop_d / scale_t
 
@@ -1825,8 +1938,8 @@ def run_sentinel_background(bot_token, chat_id):
                         f"🎯 <b>Entry:</b> <code>{entry_p:.{p_dec_t}f}</code>\n"
                         f"🛑 <b>Stop Loss:</b> <code>{sl_p:.{p_dec_t}f}</code> (-{dist_u:.1f} {m_lbl})\n"
                         f"🏁 <b>Take Profit:</b> <code>{tp_p:.{p_dec_t}f}</code> (+{dist_u * rr_fixed:.1f} {m_lbl} | 1:{rr_fixed:.1f})\n"
-                        f"⚡ <b>ADX:</b> {closed_bar['ADX']:.1f} | <b>RSI:</b> {closed_bar['RSI']:.1f}\n"
-                        f"🛡️ <b>Protocol:</b> Pure Target/Stop (No BE)"
+                        f"⚡ <b>ADX:</b> {closed_bar['ADX']:.1f} (+DI {closed_bar['Plus_DI']:.0f} / -DI {closed_bar['Minus_DI']:.0f}) | <b>RSI:</b> {closed_bar['RSI']:.1f}\n"
+                        f"🛡️ <b>Protocol:</b> 1.5x ATR Stop | Pure Target/Stop (No BE)"
                     )
                     requests.post(
                         f"https://api.telegram.org/bot{bot_token}/sendMessage",
