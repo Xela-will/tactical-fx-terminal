@@ -1,0 +1,51 @@
+name: Keep War Room Awake
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  wake-streamlit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Playwright and Chromium
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Visit War Room and Reset Sleep Timer
+        env:
+          APP_URL: ${{ secrets.STREAMLIT_APP_URL }}
+        run: |
+          python - << 'PY'
+          import os, sys
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ.get("APP_URL", "").strip()
+          if not url:
+              print("ERROR: STREAMLIT_APP_URL secret is not set.")
+              sys.exit(1)
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page()
+              page.goto(url, wait_until="domcontentloaded", timeout=60000)
+              page.wait_for_timeout(8000)
+
+              wake_btn = page.get_by_role("button", name="Yes, get this app back up!")
+              if wake_btn.count() > 0:
+                  print("App was sleeping. Clicking wake-up button...")
+                  wake_btn.first.click()
+                  page.wait_for_timeout(25000)
+
+              # Hold session open so app.py finishes rendering and arms the sentinel thread
+              page.wait_for_timeout(12000)
+              print("Active page title:", page.title())
+              browser.close()
+          PY
