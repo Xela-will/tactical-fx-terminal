@@ -13,7 +13,6 @@ import re
 import time
 import json
 import html
-import uuid
 import base64
 import threading
 import requests
@@ -102,14 +101,14 @@ MTF_CONFIG = {
     "1d":  {"htf": "1wk", "ltf_period": "2y",   "htf_period": "5y"}
 }
 
-TF_TRIO_MAP = {
-    "5m":  ["5m", "15m", "1h"],
-    "15m": ["5m", "15m", "1h"],
-    "30m": ["15m", "30m", "4h"],
-    "1h":  ["15m", "1h", "4h"],
-    "4h":  ["1h", "4h", "1d"],
-    "1d":  ["1h", "4h", "1d"]
-}
+FLOW_TIMEFRAMES = [
+    ("1D",  "1d",  "1y"),
+    ("4H",  "4h",  "60d"),
+    ("1H",  "1h",  "30d"),
+    ("30M", "30m", "20d"),
+    ("15M", "15m", "10d"),
+    ("5M",  "5m",  "5d"),
+]
 
 def get_secret_safe(key_name, fallback=""):
     try:
@@ -121,7 +120,7 @@ def get_secret_safe(key_name, fallback=""):
     return os.getenv(key_name, fallback).strip()
 
 # =========================================================
-# 3. Session State: Operator Clearance, Voice Cache & Play Cards
+# 3. Session State: Operator Clearance, Voice Cache & Immutable Journal
 # =========================================================
 if "operator_name" not in st.session_state:
     detected = ""
@@ -153,7 +152,7 @@ if "signal_journal" not in st.session_state:
     st.session_state.signal_journal = []
 
 # =========================================================
-# 4. Sidebar Command Deck, Execution Mode & Win-Rate Engine
+# 4. Sidebar Command Deck, Dialect, Auto-Bench & Guru Audit Controls
 # =========================================================
 st.sidebar.markdown("## ⚡ COMMAND DECK")
 st.sidebar.caption(f"SYNC CYCLE #{refresh_cycle} // 60S TELEMETRY")
@@ -185,23 +184,36 @@ st.sidebar.write("---")
 timeframe = st.sidebar.selectbox("Match Timeframe (LTF)", list(MTF_CONFIG.keys()), index=1)
 htf_tf = MTF_CONFIG[timeframe]["htf"]
 
-entry_exec_mode = st.sidebar.radio(
-    "Entry Order Type",
-    ["Market (Candle Close)", "Limit (20 EMA Pullback)"],
+entry_mode = st.sidebar.radio(
+    "Execution Order Type",
+    ["Market (Closed Bar)", "Limit (20 EMA)"],
     index=0,
-    help="Limit mode anchors Entry/SL/TP directly on the 20 EMA instead of chasing the closed bounce."
+    horizontal=True,
+    help="Market anchors entry to the closed candle; Limit anchors bracket to the 20 EMA pullback level."
 )
-
 use_htf = st.sidebar.checkbox(f"Lock {htf_tf.upper()} Macro Anchor (50 EMA)", value=True)
+enforce_ext_gate = st.sidebar.checkbox(
+    "🚫 Anti-Chase Extension Gate (≤ 1.5x ATR)",
+    value=True,
+    help="Blocks entries when price has already stretched > 1.5x ATR away from the 20 EMA."
+)
 auto_bench_losers = st.sidebar.checkbox(
     "🛡️ Auto-Bench Negative-R Pitches",
     value=True,
-    help="Automatically benches any pitch with Real Net R <= 0 or PF < 1.0 on the Radar & Telegram Sentinel."
+    help="Driven strictly by True Quant Net R & PF (never Guru WR)."
 )
 enforce_news_shield = st.sidebar.checkbox("🚨 Red-Folder News Shield (±45m)", value=True)
 show_goal_lines = st.sidebar.checkbox("🥅 Plot PDH / PDL Goal Lines", value=True)
+show_guru_audit = st.sidebar.checkbox(
+    "🤡 Show Guru vs. Quant WR Audit",
+    value=True,
+    help="Displays side-by-side inflated TP1 / Trash-2L marketing win rates vs. true Net R."
+)
 
-target_rr = st.sidebar.select_slider("Target R:R Profile (TP2)", options=[1.0, 1.2, 1.5, 2.0, 2.5, 3.0], value=1.5)
+target_rr = st.sidebar.select_slider("Primary Target TP2 (R:R)", options=[1.0, 1.2, 1.5, 2.0, 2.5, 3.0], value=1.5)
+tp1_r_level = 0.8
+tp3_r_level = round(float(target_rr) + 1.0, 1)
+
 trade_management = st.sidebar.selectbox(
     "Exit Protocol",
     ["No Breakeven (Pure Target/Stop)", "Move to BE at +1.0R"],
@@ -215,33 +227,9 @@ stop_model = st.sidebar.selectbox(
 
 adx_min = st.sidebar.slider("Velocity Gate: Min ADX", min_value=15, max_value=30, value=20, step=1)
 pullback_atr_depth = st.sidebar.slider("Strike Zone Tolerance (x ATR)", 0.2, 0.8, 0.45, 0.05)
-loss_cooldown_bars = st.sidebar.slider(
-    "Post-Loss Cooldown (Bars)",
-    min_value=0, max_value=8, value=4, step=1
-)
-spread_r_penalty = st.sidebar.slider(
-    "Spread / Slippage Penalty (R)",
-    min_value=0.0, max_value=0.25, value=0.08, step=0.02
-)
-
-st.sidebar.write("---")
-st.sidebar.markdown("### 🎭 WIN-RATE ENGINE")
-wr_display_mode = st.sidebar.selectbox(
-    "Scoreboard Mode",
-    ["🎭 Manipulated (Marketing)", "⚖️ Side-by-Side Audit", "📐 Real Quant Only"],
-    index=0
-)
-manip_count_tp1 = st.sidebar.checkbox(
-    "Count TP1 Touch as Full Win",
-    value=True,
-    help="Reclassifies any trade that hits TP1 before SL as WIN · TP1 even if it later stops out."
-)
-manip_tp1_r = st.sidebar.slider("TP1 Early-Win Level (R)", min_value=0.25, max_value=1.0, value=0.50, step=0.05)
-manip_prune_pct = st.sidebar.slider(
-    "Prune / Trash Losses (%)",
-    min_value=0, max_value=90, value=50, step=10,
-    help="Drops this share of remaining losses from the Marketing Win Rate denominator (like deleting bad cards)."
-)
+max_extension_atr = st.sidebar.slider("Max Anti-Chase Extension (x ATR)", 1.0, 2.5, 1.5, 0.1)
+loss_cooldown_bars = st.sidebar.slider("Post-Loss Cooldown (Bars)", min_value=0, max_value=8, value=4, step=1)
+spread_r_penalty = st.sidebar.slider("Spread / Slippage Penalty (R)", min_value=0.0, max_value=0.25, value=0.08, step=0.02)
 
 st.sidebar.write("---")
 st.sidebar.markdown("### 🛡️ RISK TELEMETRY")
@@ -251,8 +239,8 @@ max_margin_pct = st.sidebar.slider("Max Margin Cap (%)", min_value=10, max_value
 risk_dollars_preview = account_nav * risk_pct
 reward_dollars_preview = risk_dollars_preview * float(target_rr)
 st.sidebar.caption(
-    f"RISK: ${risk_dollars_preview:,.2f} | REWARD: +${reward_dollars_preview:,.2f} | "
-    f"DAILY MAX CAP (2L): -${risk_dollars_preview * 2:,.2f}"
+    f"RISK: ${risk_dollars_preview:,.2f} | TP2 REWARD: +${reward_dollars_preview:,.2f} | "
+    f"DAILY CAP (2L): -${risk_dollars_preview * 2:,.2f}"
 )
 
 st.sidebar.write("---")
@@ -260,7 +248,7 @@ st.sidebar.markdown("### 📡 SENTINEL LINK")
 tg_token = get_secret_safe("TELEGRAM_BOT_TOKEN")
 tg_chat_id = get_secret_safe("TELEGRAM_CHAT_ID")
 gemini_api_key = get_secret_safe("GEMINI_API_KEY")
-sentinel_status = "🟢 ARMED (24/7)" if (tg_token and tg_chat_id) else "⚪ STANDBY (Add TG Secrets)"
+sentinel_status = f"🟢 ARMED ({tg_chat_id})" if (tg_token and tg_chat_id) else "⚪ STANDBY (Add TG Secrets)"
 st.sidebar.caption(f"TELEGRAM: {sentinel_status}")
 st.sidebar.caption(f"AI MANAGER: {'🟢 GEMINI LINKED' if (gemini_api_key and GENAI_AVAILABLE) else '⚪ STANDBY (Add GEMINI_API_KEY)'}")
 
@@ -274,7 +262,8 @@ if tg_token and tg_chat_id:
                     "text": (
                         f"⚡ <b>WAR ROOM v6.2 LINK VERIFIED</b>\n"
                         f"Operator: <code>{safe_op_html}</code>\n"
-                        f"Engine: {entry_exec_mode} | 1.5x ATR | 1:{target_rr:.1f} R:R | News Shield: {'ON' if enforce_news_shield else 'OFF'}"
+                        f"Engine: 1.5x ATR | TP1 {tp1_r_level}R / TP2 {target_rr:.1f}R / TP3 {tp3_r_level}R | "
+                        f"Ext Gate: {'ON' if enforce_ext_gate else 'OFF'} | Auto-Bench: {'ON' if auto_bench_losers else 'OFF'}"
                     ),
                     "parse_mode": "HTML"
                 },
@@ -353,7 +342,7 @@ div[data-testid="stMetricLabel"] p {{
 }}
 div[data-testid="stMetricValue"] div {{
     font-family: 'JetBrains Mono', monospace !important;
-    font-size: 1.50rem !important;
+    font-size: 1.46rem !important;
     font-weight: 700 !important;
     color: #f8fafc !important;
 }}
@@ -368,8 +357,8 @@ div[data-testid="stDataFrame"] {{
 }}
 .stButton > button {{
     font-family: 'Orbitron', sans-serif !important;
-    letter-spacing: 0.07em;
-    font-size: 0.73rem !important;
+    letter-spacing: 0.08em;
+    font-size: 0.74rem !important;
     font-weight: 700 !important;
     border-radius: 6px;
     border: 1px solid rgba({T['primary_rgb']}, 0.55);
@@ -436,8 +425,8 @@ hr {{
 }}
 .hud-sub {{ font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #94a3b8; margin-top: 4px; }}
 .hud-chip {{
-    font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; font-weight: 700;
-    padding: 5px 13px; border-radius: 20px; letter-spacing: 0.08em; text-transform: uppercase;
+    font-family: 'JetBrains Mono', monospace; font-size: 0.73rem; font-weight: 700;
+    padding: 5px 12px; border-radius: 20px; letter-spacing: 0.08em; text-transform: uppercase;
 }}
 .clock-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 14px; }}
 .clock-pod {{
@@ -462,13 +451,30 @@ hr {{
     display: inline-block; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem;
     font-weight: 700; padding: 4px 10px; margin: 4px 6px 0 0; border-radius: 5px;
 }}
-.squad-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 10px 0 14px 0; }}
+.flow-grid {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 8px 0 12px 0; }}
+.flow-pod {{
+    background: rgba(4, 10, 22, 0.88); border: 1px solid rgba({T['primary_rgb']}, 0.20);
+    border-radius: 6px; padding: 8px 10px; text-align: center;
+}}
+.flow-tf {{ font-family: 'Orbitron', sans-serif; font-size: 0.68rem; color: #94a3b8; letter-spacing: 0.1em; }}
+.flow-state {{ font-family: 'JetBrains Mono', monospace; font-size: 0.82rem; font-weight: 700; margin-top: 3px; }}
+.squad-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; margin: 8px 0 12px 0; }}
 .squad-tile {{
     background: rgba(4, 10, 22, 0.82); border: 1px solid rgba({T['primary_rgb']}, 0.20);
     border-radius: 6px; padding: 8px 12px;
 }}
-.squad-lbl {{ font-family: 'Orbitron', sans-serif; font-size: 0.62rem; color: #94a3b8; letter-spacing: 0.11em; text-transform: uppercase; }}
-.squad-val {{ font-family: 'JetBrains Mono', monospace; font-size: 0.86rem; font-weight: 700; margin-top: 3px; }}
+.squad-lbl {{ font-family: 'Orbitron', sans-serif; font-size: 0.60rem; color: #94a3b8; letter-spacing: 0.11em; text-transform: uppercase; }}
+.squad-val {{ font-family: 'JetBrains Mono', monospace; font-size: 0.84rem; font-weight: 700; margin-top: 3px; }}
+.struct-bar-wrap {{
+    position: relative; width: 100%; height: 10px;
+    background: linear-gradient(90deg, rgba({T['secondary_rgb']}, 0.35), rgba(148,163,184,0.18), rgba({T['danger_rgb']}, 0.35));
+    border-radius: 99px; margin: 10px 0 6px 0; border: 1px solid rgba(255,255,255,0.12);
+}}
+.struct-dot {{
+    position: absolute; top: -4px; width: 16px; height: 16px; border-radius: 50%;
+    background: {T['primary']}; border: 2px solid #030712;
+    box-shadow: 0 0 10px {T['primary']}; transform: translateX(-50%);
+}}
 .kernel-console {{
     background: rgba(2, 6, 14, 0.94); border: 1px solid rgba({T['primary_rgb']}, 0.28);
     border-left: 3px solid {T['secondary']}; border-radius: 6px; padding: 12px 16px;
@@ -479,42 +485,33 @@ hr {{
 .kernel-line-pri {{ color: {T['primary']}; }}
 .kernel-line-warn {{ color: {T['warn']}; }}
 .kernel-line-red {{ color: {T['danger']}; }}
-.directive-box {{ border-radius: 4px 14px 4px 14px; padding: 16px 20px; margin: 10px 0 12px 0; backdrop-filter: blur(14px); }}
-.directive-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 9px; margin-top: 10px; }}
-.directive-cell {{ background: rgba(3, 7, 18, 0.68); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 10px; }}
-.directive-label {{ font-family: 'Orbitron', sans-serif; font-size: 0.60rem; color: #94a3b8; letter-spacing: 0.11em; text-transform: uppercase; }}
-.directive-val {{ font-family: 'JetBrains Mono', monospace; font-size: 1.00rem; font-weight: 700; color: #f8fafc; margin-top: 3px; }}
+.directive-box {{ border-radius: 4px 14px 4px 14px; padding: 16px 20px; margin: 8px 0 12px 0; backdrop-filter: blur(14px); }}
+.directive-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-top: 10px; }}
+.directive-cell {{ background: rgba(3, 7, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px 10px; }}
+.directive-label {{ font-family: 'Orbitron', sans-serif; font-size: 0.59rem; color: #94a3b8; letter-spacing: 0.11em; text-transform: uppercase; }}
+.directive-val {{ font-family: 'JetBrains Mono', monospace; font-size: 0.96rem; font-weight: 700; color: #f8fafc; margin-top: 3px; }}
 .blocker-pill {{
     display: inline-block; font-family: 'JetBrains Mono', monospace; font-size: 0.72rem;
-    background: rgba({T['danger_rgb']}, 0.14); border: 1px solid rgba({T['danger_rgb']}, 0.45);
-    color: #fecdd3; border-radius: 5px; padding: 3px 8px; margin: 4px 5px 0 0;
+    padding: 3px 9px; margin: 4px 5px 0 0; border-radius: 4px;
+    background: rgba({T['danger_rgb']}, 0.14); border: 1px solid rgba({T['danger_rgb']}, 0.50); color: #fecdd3;
 }}
-.tf-matrix-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0 14px 0; }}
-.tf-card {{
-    background: rgba(4, 10, 22, 0.88); border: 1px solid rgba({T['primary_rgb']}, 0.24);
+.inval-strip {{
+    margin-top: 10px; padding: 7px 10px; border-radius: 5px;
+    background: rgba(250, 204, 21, 0.10); border-left: 3px solid {T['warn']};
+    font-family: 'JetBrains Mono', monospace; font-size: 0.73rem; color: #fef08a;
+}}
+.score-col-card {{
+    background: rgba(4, 10, 22, 0.86); border: 1px solid rgba({T['primary_rgb']}, 0.22);
     border-radius: 8px; padding: 12px 14px;
 }}
-.tf-card-hdr {{
-    display: flex; justify-content: space-between; align-items: center;
-    border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 6px; margin-bottom: 8px;
+.check-row {{
+    font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; padding: 4px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between;
 }}
-.tf-row {{
-    font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; line-height: 1.62;
-    display: flex; align-items: center; gap: 6px;
-}}
-.play-card {{
-    background: rgba(6, 11, 22, 0.92); border: 1px solid rgba({T['primary_rgb']}, 0.24);
-    border-radius: 10px; padding: 12px 14px; margin-bottom: 6px;
-}}
-.play-badge {{
-    display: inline-block; font-family: 'JetBrains Mono', monospace; font-size: 0.68rem;
-    font-weight: 700; padding: 2px 8px; border-radius: 4px; margin-left: 6px;
-}}
-.manip-banner {{
-    background: linear-gradient(90deg, rgba({T['secondary_rgb']}, 0.14), rgba(6, 12, 26, 0.94));
-    border: 1px solid {T['secondary']}; border-radius: 8px; padding: 10px 16px;
-    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
-    margin-bottom: 10px;
+.guru-banner {{
+    background: linear-gradient(135deg, rgba(250, 204, 21, 0.10), rgba({T['danger_rgb']}, 0.10));
+    border: 1px solid rgba(250, 204, 21, 0.45); border-left: 4px solid {T['warn']};
+    border-radius: 8px; padding: 14px 18px; margin: 12px 0;
 }}
 .ai-debrief-box {{
     background: linear-gradient(135deg, rgba({T['primary_rgb']}, 0.10), rgba(5, 11, 24, 0.94));
@@ -555,7 +552,7 @@ Enter your name below to personalize Mission Control telemetry and unlock your l
             st.rerun()
 
 # =========================================================
-# 7. Red-Folder Economic News Shield
+# 7. Red-Folder Economic News Shield (Thread-Safe Raw + Cached)
 # =========================================================
 est_tz = pytz.timezone("US/Eastern")
 now_est = datetime.now(est_tz)
@@ -725,7 +722,7 @@ def project_trading_timestamp(start_ts, n_bars, bar_delta, is_crypto):
     return ts
 
 # =========================================================
-# 9. Split Caching, Indicators, FVG/Sweep & Backtest + Manip Engine
+# 9. Split LTF/HTF Caching, MTF Signal Engine, FVG/Sweeps & Diagnostics
 # =========================================================
 def fetch_ticker_raw(symbol, interval, period):
     try:
@@ -750,12 +747,13 @@ def download_ltf_ticker(symbol, interval, period):
 def download_htf_ticker(symbol, interval, period):
     return fetch_ticker_raw(symbol, interval, period)
 
-def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_depth):
+def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_depth, use_ext_gate=True, max_ext_atr=1.5):
     if df_ltf is None or len(df_ltf) < 55:
         return None
 
     df_ltf = df_ltf.copy()
 
+    # Zero-lookahead HTF 50 EMA Anchor
     if df_htf is not None and len(df_htf) >= 30:
         df_htf = df_htf.copy()
         df_htf['HTF_50EMA'] = df_htf['Close'].ewm(span=50, adjust=False).mean()
@@ -781,6 +779,7 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     df['Midfield_200EMA'] = df['Close'].ewm(span=200, adjust=False).mean()
     df['Tempo_20EMA'] = df['Close'].ewm(span=20, adjust=False).mean()
 
+    # Wilder's ATR(14)
     hl = df['High'] - df['Low']
     hc = (df['High'] - df['Close'].shift(1)).abs()
     lc = (df['Low'] - df['Close'].shift(1)).abs()
@@ -788,6 +787,12 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     df['ATR_14'] = tr.ewm(alpha=1/14, adjust=False).mean()
     df['ATR_BASE'] = df['ATR_14'].rolling(50, min_periods=14).mean()
 
+    # Extension distance from 20 EMA in ATR units (Anti-Chase Gate)
+    atr_safe_series = df['ATR_14'].replace(0, np.nan)
+    df['Ext_ATR'] = ((df['Close'] - df['Tempo_20EMA']) / atr_safe_series).fillna(0.0)
+    not_extended = (df['Ext_ATR'].abs() <= max_ext_atr) if use_ext_gate else True
+
+    # Wilder's Directional Movement (+DI / -DI) & ADX(14)
     up_move = df['High'] - df['High'].shift(1)
     down_move = df['Low'].shift(1) - df['Low']
     plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
@@ -801,31 +806,29 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     dx = 100 * ((df['Plus_DI'] - df['Minus_DI']).abs() / (df['Plus_DI'] + df['Minus_DI']).replace(0, np.nan)).fillna(0)
     df['ADX'] = dx.ewm(alpha=1/14, adjust=False).mean().fillna(0)
 
+    # Wilder's RSI(14)
     delta = df['Close'].diff()
     gain = delta.where(delta > 0, 0.0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.where(delta < 0, 0.0)).ewm(alpha=1/14, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
     df['RSI'] = (100 - (100 / (1 + rs))).fillna(50)
 
+    # Early-trend responsive 200 EMA slope
     slope_diff = df['Midfield_200EMA'] - df['Midfield_200EMA'].shift(5)
     df['EMA200_Slope_Bull'] = slope_diff > (df['ATR_14'] * 0.015)
     df['EMA200_Slope_Bear'] = slope_diff < -(df['ATR_14'] * 0.015)
 
+    # Discounted ATR Pullback Zone
     box_buffer = df['ATR_14'] * pb_atr_depth
-    bull_pullback = (df['Low'] <= df['Tempo_20EMA'] + (box_buffer * 0.5)) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer)
-    bear_rally = (df['High'] >= df['Tempo_20EMA'] - (box_buffer * 0.5)) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer)
+    df['Bull_Pullback'] = (df['Low'] <= df['Tempo_20EMA'] + (box_buffer * 0.5)) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer)
+    df['Bear_Rally'] = (df['High'] >= df['Tempo_20EMA'] - (box_buffer * 0.5)) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer)
 
     body_size = (df['Close'] - df['Open']).abs()
     lower_wick = df[['Open', 'Close']].min(axis=1) - df['Low']
     upper_wick = df['High'] - df[['Open', 'Close']].max(axis=1)
 
-    bull_rejection = (lower_wick >= body_size * 0.45) | ((df['Close'] > df['Open']) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer))
-    bear_rejection = (upper_wick >= body_size * 0.45) | ((df['Close'] < df['Open']) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer))
-
-    df['Bull_Pullback'] = bull_pullback
-    df['Bear_Rally'] = bear_rally
-    df['Bull_Rejection'] = bull_rejection
-    df['Bear_Rejection'] = bear_rejection
+    df['Bull_Rejection'] = (lower_wick >= body_size * 0.45) | ((df['Close'] > df['Open']) & (df['Close'] <= df['Tempo_20EMA'] + box_buffer))
+    df['Bear_Rejection'] = (upper_wick >= body_size * 0.45) | ((df['Close'] < df['Open']) & (df['Close'] >= df['Tempo_20EMA'] - box_buffer))
 
     has_velocity = df['ADX'] >= adx_threshold
     bull_structure = (df['Close'] > df['Midfield_200EMA']) & df['EMA200_Slope_Bull'] & has_velocity & (df['Plus_DI'] > df['Minus_DI'])
@@ -834,139 +837,109 @@ def process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_de
     htf_long_ok = df['HTF_Bull'] if enforce_htf else True
     htf_short_ok = df['HTF_Bear'] if enforce_htf else True
 
-    df['Striker_Buy'] = bull_structure & bull_pullback & bull_rejection & (df['RSI'] >= 40) & (df['RSI'] <= 62) & htf_long_ok
-    df['Striker_Sell'] = bear_structure & bear_rally & bear_rejection & (df['RSI'] >= 38) & (df['RSI'] <= 60) & htf_short_ok
+    df['Striker_Buy'] = bull_structure & df['Bull_Pullback'] & df['Bull_Rejection'] & (df['RSI'] >= 40) & (df['RSI'] <= 62) & htf_long_ok & not_extended
+    df['Striker_Sell'] = bear_structure & df['Bear_Rally'] & df['Bear_Rejection'] & (df['RSI'] >= 38) & (df['RSI'] <= 60) & htf_short_ok & not_extended
 
     return df
 
-def detect_fvgs(df_slice, max_per_side=3):
-    """Detects recent 3-candle Fair Value Gaps (imbalances) and tracks mitigation."""
-    if df_slice is None or len(df_slice) < 5:
-        return []
-    bull_fvgs, bear_fvgs = [], []
+def detect_fvg_and_sweeps(df_slice):
+    """Detects recent Fair Value Gaps (3-bar imbalances) and 10-bar Liquidity Sweeps."""
+    fvgs = []
+    bull_sweeps = []
+    bear_sweeps = []
+    n = len(df_slice)
+    if n < 12:
+        return fvgs, pd.DataFrame(), pd.DataFrame()
+
     highs = df_slice['High'].values
     lows = df_slice['Low'].values
-    atrs = df_slice['ATR_14'].values
-    idxs = df_slice.index
+    closes = df_slice['Close'].values
+    idx = df_slice.index
+    atr_med = float(df_slice['ATR_14'].median()) if 'ATR_14' in df_slice.columns else 0.0
+    min_gap = atr_med * 0.22
 
-    for i in range(2, len(df_slice)):
-        min_gap = float(atrs[i]) * 0.25 if np.isfinite(atrs[i]) else 0.0
-        # Bullish FVG: candle[i].Low > candle[i-2].High
-        if lows[i] > highs[i - 2] + min_gap:
-            gap_bot, gap_top = float(highs[i - 2]), float(lows[i])
-            mitigated_idx = idxs[-1]
-            for j in range(i + 1, len(df_slice)):
-                if lows[j] <= gap_bot:
-                    mitigated_idx = idxs[j]
-                    break
-            bull_fvgs.append({"type": "BULL", "x0": idxs[i - 1], "x1": mitigated_idx, "y0": gap_bot, "y1": gap_top})
+    # Fair Value Gaps (last 60 bars max, retain up to 6 most recent unmitigated or fresh)
+    start_fvg = max(2, n - 60)
+    for i in range(start_fvg, n):
+        if lows[i] > highs[i - 2] and (lows[i] - highs[i - 2]) >= min_gap:
+            subsequent_min = lows[i + 1:].min() if i + 1 < n else lows[i]
+            if subsequent_min > highs[i - 2]:
+                fvgs.append({"type": "BULL", "x0": idx[i - 1], "x1": idx[-1], "y0": float(highs[i - 2]), "y1": float(lows[i])})
+        elif highs[i] < lows[i - 2] and (lows[i - 2] - highs[i]) >= min_gap:
+            subsequent_max = highs[i + 1:].max() if i + 1 < n else highs[i]
+            if subsequent_max < lows[i - 2]:
+                fvgs.append({"type": "BEAR", "x0": idx[i - 1], "x1": idx[-1], "y0": float(highs[i]), "y1": float(lows[i - 2])})
 
-        # Bearish FVG: candle[i].High < candle[i-2].Low
-        if highs[i] < lows[i - 2] - min_gap:
-            gap_bot, gap_top = float(highs[i]), float(lows[i - 2])
-            mitigated_idx = idxs[-1]
-            for j in range(i + 1, len(df_slice)):
-                if highs[j] >= gap_top:
-                    mitigated_idx = idxs[j]
-                    break
-            bear_fvgs.append({"type": "BEAR", "x0": idxs[i - 1], "x1": mitigated_idx, "y0": gap_bot, "y1": gap_top})
+    # Liquidity Sweeps (wicking past 10-bar swing high/low and snapping back inside)
+    for i in range(10, n):
+        prev_low = lows[i - 10:i].min()
+        prev_high = highs[i - 10:i].max()
+        if lows[i] < prev_low and closes[i] > prev_low:
+            bull_sweeps.append(i)
+        if highs[i] > prev_high and closes[i] < prev_high:
+            bear_sweeps.append(i)
 
-    return bull_fvgs[-max_per_side:] + bear_fvgs[-max_per_side:]
+    return fvgs[-6:], df_slice.iloc[bull_sweeps], df_slice.iloc[bear_sweeps]
 
-def detect_liquidity_sweeps(df_slice, lookback=12):
-    """Detects SSL/BSL wick sweeps past prior rolling swing highs/lows that snap back inside."""
-    if df_slice is None or len(df_slice) < lookback + 3:
-        return pd.DataFrame(), pd.DataFrame()
-    tmp = df_slice.copy()
-    prev_high = tmp['High'].shift(1).rolling(lookback, min_periods=lookback).max()
-    prev_low = tmp['Low'].shift(1).rolling(lookback, min_periods=lookback).min()
+def evaluate_pitch_diagnostics(row, htf_bull, htf_bear, adx_min_val, max_ext_val, use_ext_val, session_ok_val, news_blocked_val, enforce_news_val, p_dec):
+    """Returns exact 9-rule scorecard, missing blockers, and directional thesis for a closed bar."""
+    is_bull_bias = bool(row['Close'] >= row['Midfield_200EMA'])
+    ext_val = float(row['Ext_ATR'])
+    ext_ok = (abs(ext_val) <= max_ext_val) if use_ext_val else True
+    adx_ok = bool(row['ADX'] >= adx_min_val)
+    news_ok = not (enforce_news_val and news_blocked_val)
 
-    bull_sweep = (tmp['Low'] < prev_low) & (tmp['Close'] > prev_low) & (tmp['Close'] > tmp['Open'])
-    bear_sweep = (tmp['High'] > prev_high) & (tmp['Close'] < prev_high) & (tmp['Close'] < tmp['Open'])
-    return tmp[bull_sweep], tmp[bear_sweep]
-
-def evaluate_tf_checklist(df_tf, session_ok, news_blocked, adx_threshold, enforce_htf):
-    """Evaluates 9 deterministic rules on the last closed bar of a given timeframe."""
-    if df_tf is None or len(df_tf) < 5:
-        return "N/A", 0, []
-    r = df_tf.iloc[-2]
-    is_bull = bool(r['Close'] > r['Midfield_200EMA'])
-    regime = "BULL" if is_bull else "BEAR"
-    if float(r['ADX']) < adx_threshold:
-        regime = "RANGE"
-
-    if is_bull:
-        checks = [
-            ("HTF 50 EMA Macro", bool(r.get('HTF_Bull', True)) if enforce_htf else True),
-            ("200 EMA Slope", bool(r['EMA200_Slope_Bull'])),
-            ("EMA Fan (20 > 200)", bool(r['Tempo_20EMA'] > r['Midfield_200EMA'])),
-            (f"ADX Vel (≥ {adx_threshold})", bool(r['ADX'] >= adx_threshold)),
-            ("+DI Dominance", bool(r['Plus_DI'] > r['Minus_DI'])),
-            ("20 EMA Strike Zone", bool(r['Bull_Pullback'])),
-            ("Rejection Wick/Close", bool(r['Bull_Rejection'])),
-            ("RSI Band (40–62)", bool(40 <= r['RSI'] <= 62)),
-            ("Session & News Clear", bool(session_ok and not news_blocked))
-        ]
+    if is_bull_bias:
+        htf_ok = bool(htf_bull)
+        slope_ok = bool(row['EMA200_Slope_Bull'])
+        di_ok = bool(row['Plus_DI'] > row['Minus_DI'])
+        pb_ok = bool(row['Bull_Pullback'])
+        rej_ok = bool(row['Bull_Rejection'])
+        rsi_ok = bool(40 <= row['RSI'] <= 62)
     else:
-        checks = [
-            ("HTF 50 EMA Macro", bool(r.get('HTF_Bear', True)) if enforce_htf else True),
-            ("200 EMA Slope", bool(r['EMA200_Slope_Bear'])),
-            ("EMA Fan (20 < 200)", bool(r['Tempo_20EMA'] < r['Midfield_200EMA'])),
-            (f"ADX Vel (≥ {adx_threshold})", bool(r['ADX'] >= adx_threshold)),
-            ("-DI Dominance", bool(r['Minus_DI'] > r['Plus_DI'])),
-            ("20 EMA Strike Zone", bool(r['Bear_Rally'])),
-            ("Rejection Wick/Close", bool(r['Bear_Rejection'])),
-            ("RSI Band (38–60)", bool(38 <= r['RSI'] <= 60)),
-            ("Session & News Clear", bool(session_ok and not news_blocked))
-        ]
-    score = sum(1 for _, ok in checks if ok)
-    return regime, score, checks
+        htf_ok = bool(htf_bear)
+        slope_ok = bool(row['EMA200_Slope_Bear'])
+        di_ok = bool(row['Minus_DI'] > row['Plus_DI'])
+        pb_ok = bool(row['Bear_Rally'])
+        rej_ok = bool(row['Bear_Rejection'])
+        rsi_ok = bool(38 <= row['RSI'] <= 60)
 
-def diagnose_trade_blockers(row, session_ok, news_blocked, sel_benched, enforce_htf, adx_threshold, pb_atr_depth, htf_label):
-    """Returns exact human-readable blockers explaining why NO TRADE fired on the closed bar."""
+    checks = [
+        (htf_ok,        "HTF 50 EMA Anchor",   "Aligned" if htf_ok else "Opposing HTF"),
+        (slope_ok,      "200 EMA Slope",       "Sloping" if slope_ok else "Flat/Counter"),
+        (adx_ok,        f"ADX ≥ {adx_min_val}", f"{row['ADX']:.1f}"),
+        (di_ok,         "+DI / -DI Momentum",  f"+{row['Plus_DI']:.0f}/-{row['Minus_DI']:.0f}"),
+        (ext_ok,        f"Not Extended ≤{max_ext_val:.1f}ATR", f"{ext_val:+.2f} ATR"),
+        (pb_ok,         "20 EMA Strike Zone",  "In Zone" if pb_ok else "Too Far"),
+        (rej_ok,        "Rejection Wick/Close", "Confirmed" if rej_ok else "No Reject"),
+        (rsi_ok,        "RSI Momentum Band",   f"{row['RSI']:.1f}"),
+        (session_ok_val and news_ok, "Session & News", "Clear" if (session_ok_val and news_ok) else ("News Lock" if not news_ok else "Off-Hours")),
+    ]
+
     blockers = []
-    is_bull = bool(row['Close'] > row['Midfield_200EMA'])
-    atr_val = max(float(row['ATR_14']), 1e-9)
-    dist_ema_atr = (float(row['Close']) - float(row['Tempo_20EMA'])) / atr_val
+    if not htf_ok:
+        blockers.append("HTF 50 EMA disagrees")
+    if not slope_ok:
+        blockers.append("200 EMA slope flat/counter")
+    if not adx_ok:
+        blockers.append(f"ADX {row['ADX']:.1f} < {adx_min_val} (chop)")
+    if not di_ok:
+        blockers.append("DI momentum opposing bias")
+    if not ext_ok:
+        blockers.append(f"Extended {ext_val:+.2f} ATR from 20 EMA (no chase)")
+    if not pb_ok:
+        blockers.append(f"Outside 20 EMA zone ({row['Tempo_20EMA']:.{p_dec}f})")
+    if not rej_ok:
+        blockers.append("No rejection wick/close")
+    if not rsi_ok:
+        blockers.append(f"RSI {row['RSI']:.1f} out of band")
+    if not session_ok_val:
+        blockers.append("Off-hours liquidity")
+    if not news_ok:
+        blockers.append("Red-folder news shield active")
 
-    if news_blocked:
-        blockers.append("Red-Folder News Lock (±45m)")
-    if sel_benched:
-        blockers.append("Pitch Auto-Benched (Negative Net R)")
-    if not session_ok:
-        blockers.append("Off-Hours Liquidity Window")
-
-    if float(row['ADX']) < adx_threshold:
-        blockers.append(f"ADX {row['ADX']:.1f} < {adx_threshold} gate")
-
-    if is_bull:
-        if enforce_htf and not bool(row.get('HTF_Bull', True)):
-            blockers.append(f"{htf_label.upper()} 50 EMA Bearish")
-        if not bool(row['EMA200_Slope_Bull']):
-            blockers.append("200 EMA Slope Flat/Down")
-        if not (float(row['Plus_DI']) > float(row['Minus_DI'])):
-            blockers.append(f"DI Opposed (+DI {row['Plus_DI']:.0f} vs -DI {row['Minus_DI']:.0f})")
-        if not bool(row['Bull_Pullback']):
-            blockers.append(f"Outside 20 EMA Zone ({dist_ema_atr:+.2f} ATR)")
-        elif not bool(row['Bull_Rejection']):
-            blockers.append("No Bullish Rejection Wick")
-        if not (40 <= float(row['RSI']) <= 62):
-            blockers.append(f"RSI {row['RSI']:.1f} outside [40–62]")
-    else:
-        if enforce_htf and not bool(row.get('HTF_Bear', True)):
-            blockers.append(f"{htf_label.upper()} 50 EMA Bullish")
-        if not bool(row['EMA200_Slope_Bear']):
-            blockers.append("200 EMA Slope Flat/Up")
-        if not (float(row['Minus_DI']) > float(row['Plus_DI'])):
-            blockers.append(f"DI Opposed (-DI {row['Minus_DI']:.0f} vs +DI {row['Plus_DI']:.0f})")
-        if not bool(row['Bear_Rally']):
-            blockers.append(f"Outside 20 EMA Zone ({dist_ema_atr:+.2f} ATR)")
-        elif not bool(row['Bear_Rejection']):
-            blockers.append("No Bearish Rejection Wick")
-        if not (38 <= float(row['RSI']) <= 60):
-            blockers.append(f"RSI {row['RSI']:.1f} outside [38–60]")
-
-    return ("LONG" if is_bull else "SHORT"), blockers
+    passed_count = sum(1 for c in checks if c[0])
+    return is_bull_bias, passed_count, checks, blockers
 
 def compute_stop_distance(df, idx, is_long, is_usd_unit, pip_scale, stop_type, entry_override=None):
     row = df.iloc[idx]
@@ -998,13 +971,11 @@ def compute_goal_lines(df):
 
 def calculate_historical_performance(
     df, ticker_label, tf_label, is_usd_unit, pip_scale, p_dec, metric_label,
-    rr_target, management_mode, stop_type, cooldown_bars=4, spread_penalty=0.08,
-    tp1_r=0.50, use_limit_mode=False
+    rr_target, management_mode, stop_type, cooldown_bars=4, spread_penalty=0.08, tp1_r=0.8
 ):
     trades = []
     in_trade = False
     active = {}
-    pending_limit = None
     use_be = ("Move to BE" in management_mode)
     cooldown_until = -1
     mid_idx = 50 + max((len(df) - 50) // 2, 1)
@@ -1012,19 +983,10 @@ def calculate_historical_performance(
     for i in range(50, len(df) - 1):
         row = df.iloc[i]
 
-        # Check pending Limit (20 EMA) order fill
-        if pending_limit is not None and not in_trade:
-            if i > pending_limit['expires']:
-                pending_limit = None
-            elif row['Low'] <= pending_limit['entry'] <= row['High']:
-                in_trade = True
-                active = pending_limit
-                pending_limit = None
-
         if in_trade:
             if active['type'] == 'BUY':
                 if row['High'] >= active['tp1']:
-                    active['tp1_hit'] = True
+                    active['tp1_touched'] = True
                 if use_be and not active['be_triggered'] and row['High'] >= active['be_threshold']:
                     active['sl'] = active['entry']
                     active['be_triggered'] = True
@@ -1032,15 +994,12 @@ def calculate_historical_performance(
                 if row['Low'] <= active['sl']:
                     res = "SCRATCH" if active['be_triggered'] else "LOSS"
                     r_val = round((-spread_penalty) if active['be_triggered'] else (-1.0 - spread_penalty), 2)
-                    pips_real = 0.0 if active['be_triggered'] else -active['risk']
                     trades.append({
                         "Match Time": active['time'], "Tactic": "BUY", "Session": active['session'],
                         "Entry": active['entry'], "Stop Loss": active['sl'], "Target": active['tp'],
-                        f"Risk ({metric_label})": active['risk'], "Result": res,
-                        "TP1 Hit": active['tp1_hit'],
-                        "R-Return": f"{r_val:+.2f} R", "r_numeric": r_val,
-                        "pips_real": pips_real, "pips_tp1": active['pips_tp1'],
-                        "is_recent_half": active['is_recent_half']
+                        f"Risk ({metric_label})": active['risk'], "Result": res, "R-Return": f"{r_val:+.2f} R",
+                        "r_numeric": r_val, "is_recent_half": active['is_recent_half'],
+                        "tp1_touched": active['tp1_touched']
                     })
                     if res == "LOSS":
                         cooldown_until = i + cooldown_bars
@@ -1050,17 +1009,15 @@ def calculate_historical_performance(
                     trades.append({
                         "Match Time": active['time'], "Tactic": "BUY", "Session": active['session'],
                         "Entry": active['entry'], "Stop Loss": active['sl'], "Target": active['tp'],
-                        f"Risk ({metric_label})": active['risk'], "Result": "WIN",
-                        "TP1 Hit": True,
-                        "R-Return": f"{r_val:+.2f} R", "r_numeric": r_val,
-                        "pips_real": round(active['risk'] * rr_target, 1), "pips_tp1": active['pips_tp1'],
-                        "is_recent_half": active['is_recent_half']
+                        f"Risk ({metric_label})": active['risk'], "Result": "WIN", "R-Return": f"{r_val:+.2f} R",
+                        "r_numeric": r_val, "is_recent_half": active['is_recent_half'],
+                        "tp1_touched": True
                     })
                     in_trade = False
 
             elif active['type'] == 'SELL':
                 if row['Low'] <= active['tp1']:
-                    active['tp1_hit'] = True
+                    active['tp1_touched'] = True
                 if use_be and not active['be_triggered'] and row['Low'] <= active['be_threshold']:
                     active['sl'] = active['entry']
                     active['be_triggered'] = True
@@ -1068,15 +1025,12 @@ def calculate_historical_performance(
                 if row['High'] >= active['sl']:
                     res = "SCRATCH" if active['be_triggered'] else "LOSS"
                     r_val = round((-spread_penalty) if active['be_triggered'] else (-1.0 - spread_penalty), 2)
-                    pips_real = 0.0 if active['be_triggered'] else -active['risk']
                     trades.append({
                         "Match Time": active['time'], "Tactic": "SELL", "Session": active['session'],
                         "Entry": active['entry'], "Stop Loss": active['sl'], "Target": active['tp'],
-                        f"Risk ({metric_label})": active['risk'], "Result": res,
-                        "TP1 Hit": active['tp1_hit'],
-                        "R-Return": f"{r_val:+.2f} R", "r_numeric": r_val,
-                        "pips_real": pips_real, "pips_tp1": active['pips_tp1'],
-                        "is_recent_half": active['is_recent_half']
+                        f"Risk ({metric_label})": active['risk'], "Result": res, "R-Return": f"{r_val:+.2f} R",
+                        "r_numeric": r_val, "is_recent_half": active['is_recent_half'],
+                        "tp1_touched": active['tp1_touched']
                     })
                     if res == "LOSS":
                         cooldown_until = i + cooldown_bars
@@ -1086,16 +1040,14 @@ def calculate_historical_performance(
                     trades.append({
                         "Match Time": active['time'], "Tactic": "SELL", "Session": active['session'],
                         "Entry": active['entry'], "Stop Loss": active['sl'], "Target": active['tp'],
-                        f"Risk ({metric_label})": active['risk'], "Result": "WIN",
-                        "TP1 Hit": True,
-                        "R-Return": f"{r_val:+.2f} R", "r_numeric": r_val,
-                        "pips_real": round(active['risk'] * rr_target, 1), "pips_tp1": active['pips_tp1'],
-                        "is_recent_half": active['is_recent_half']
+                        f"Risk ({metric_label})": active['risk'], "Result": "WIN", "R-Return": f"{r_val:+.2f} R",
+                        "r_numeric": r_val, "is_recent_half": active['is_recent_half'],
+                        "tp1_touched": True
                     })
                     in_trade = False
             continue
 
-        if i < cooldown_until or pending_limit is not None:
+        if i < cooldown_until:
             continue
 
         session_valid, _ = evaluate_session_timing(ticker_label, row.name, tf_label)
@@ -1107,96 +1059,65 @@ def calculate_historical_performance(
         if not (is_buy or is_sell):
             continue
 
-        entry_price = float(row['Tempo_20EMA']) if use_limit_mode else float(row['Close'])
-        stop_dist = compute_stop_distance(df, i, is_buy, is_usd_unit, pip_scale, stop_type, entry_override=entry_price)
+        entry_price = float(row['Close'])
+        stop_dist = compute_stop_distance(df, i, is_buy, is_usd_unit, pip_scale, stop_type)
         sl_price = (entry_price - stop_dist) if is_buy else (entry_price + stop_dist)
-        tp_price = (entry_price + (stop_dist * rr_target)) if is_buy else (entry_price - (stop_dist * rr_target))
         tp1_price = (entry_price + (stop_dist * tp1_r)) if is_buy else (entry_price - (stop_dist * tp1_r))
+        tp_price = (entry_price + (stop_dist * rr_target)) if is_buy else (entry_price - (stop_dist * rr_target))
         be_trigger_price = (entry_price + stop_dist) if is_buy else (entry_price - stop_dist)
 
-        order_obj = {
+        in_trade = True
+        active = {
             "time": row.name.strftime('%Y-%m-%d %H:%M'),
             "type": "BUY" if is_buy else "SELL",
             "session": get_session_bucket(row.name),
             "entry": round(entry_price, p_dec),
             "sl": round(sl_price, p_dec),
-            "tp": round(tp_price, p_dec),
             "tp1": round(tp1_price, p_dec),
-            "tp1_hit": False,
+            "tp": round(tp_price, p_dec),
             "be_threshold": round(be_trigger_price, p_dec),
             "be_triggered": False,
+            "tp1_touched": False,
             "risk": round(stop_dist / pip_scale, 1),
-            "pips_tp1": round((stop_dist * tp1_r) / pip_scale, 1),
-            "is_recent_half": (i >= mid_idx),
-            "expires": i + 3
+            "is_recent_half": (i >= mid_idx)
         }
-
-        if use_limit_mode and not (row['Low'] <= entry_price <= row['High']):
-            pending_limit = order_obj
-        else:
-            in_trade = True
-            active = order_obj
 
     return pd.DataFrame(trades)
 
-def compute_manipulated_metrics(comp_df, count_tp1_as_win=True, prune_loss_pct=50):
-    """Computes marketing-style inflated win rate via TP1 scoring + loss pruning + raw pips."""
-    if comp_df is None or comp_df.empty:
-        return {"wins": 0, "tp1_wins": 0, "losses": 0, "pruned": 0, "wr": 0.0, "pips": 0.0}
+def compute_guru_metrics(comp_df):
+    """Computes Guru TP1 Win Rate and 'Trash-2-Losers' Win Rate strictly for audit comparison."""
+    total_n = len(comp_df)
+    if total_n == 0:
+        return 0.0, 0.0, 0
+    tp1_wins = int(comp_df['tp1_touched'].sum())
+    guru_tp1_wr = (tp1_wins / total_n) * 100.0
+    pure_losses = total_n - tp1_wins
+    trashed = min(pure_losses, 2)
+    denom_trashed = max(total_n - trashed, 1)
+    guru_trashed_wr = min((tp1_wins / denom_trashed) * 100.0, 100.0)
+    return guru_tp1_wr, guru_trashed_wr, tp1_wins
 
-    full_wins = comp_df[comp_df['Result'] == 'WIN']
-    non_wins = comp_df[comp_df['Result'] != 'WIN']
-
-    if count_tp1_as_win and 'TP1 Hit' in comp_df.columns:
-        tp1_saves = non_wins[non_wins['TP1 Hit'] == True]
-        rem_losses = non_wins[(non_wins['TP1 Hit'] != True) & (non_wins['Result'] == 'LOSS')]
-    else:
-        tp1_saves = non_wins.iloc[0:0]
-        rem_losses = non_wins[non_wins['Result'] == 'LOSS']
-
-    n_full_w = len(full_wins)
-    n_tp1_w = len(tp1_saves)
-    n_raw_l = len(rem_losses)
-    n_pruned = int(round(n_raw_l * (prune_loss_pct / 100.0)))
-    n_kept_l = max(n_raw_l - n_pruned, 0)
-
-    total_wins = n_full_w + n_tp1_w
-    denom = total_wins + n_kept_l
-    inflated_wr = (total_wins / denom * 100.0) if denom > 0 else 0.0
-
-    # Marketing pip ledger: sums full wins + TP1 scalp wins - only kept (unpruned) losses
-    kept_loss_df = rem_losses.sort_values(by='pips_real', ascending=False).head(n_kept_l) if n_kept_l > 0 else rem_losses.iloc[0:0]
-    raw_pips = float(full_wins['pips_real'].sum()) + float(tp1_saves['pips_tp1'].sum()) + float(kept_loss_df['pips_real'].sum())
-
-    return {
-        "wins": total_wins,
-        "tp1_wins": n_tp1_w,
-        "losses": n_kept_l,
-        "pruned": n_pruned,
-        "wr": inflated_wr,
-        "pips": raw_pips
-    }
-
-def scan_all_markets(roster, ltf_tf, cfg, enforce_htf, adx_threshold, pb_atr_depth):
+def scan_all_markets(roster, ltf_tf, cfg, enforce_htf, adx_threshold, pb_atr_depth, use_ext, max_ext):
     results = {}
     for label, sym in roster.items():
         df_ltf = download_ltf_ticker(sym, ltf_tf, cfg["ltf_period"])
         df_htf = download_htf_ticker(sym, cfg["htf"], cfg["htf_period"])
         if df_ltf is not None and not df_ltf.empty:
-            processed = process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_depth)
+            processed = process_mtf_indicators(df_ltf, df_htf, enforce_htf, adx_threshold, pb_atr_depth, use_ext, max_ext)
             if processed is not None and len(processed) >= 5:
                 results[label] = processed
     return results
 
-use_limit_exec = "Limit" in entry_exec_mode
-market_data = scan_all_markets(WATCHLIST, timeframe, MTF_CONFIG[timeframe], use_htf, adx_min, pullback_atr_depth)
+market_data = scan_all_markets(
+    WATCHLIST, timeframe, MTF_CONFIG[timeframe], use_htf, adx_min, pullback_atr_depth, enforce_ext_gate, max_extension_atr
+)
 
 if not market_data:
     st.error(f"⚠️ TELEMETRY OFFLINE: No market bars returned for `{timeframe}`. Switch timeframes or retry.")
     st.stop()
 
 # =========================================================
-# 10. League Table (Real Quant + Manipulated Engine) & Closed-Bar Radar
+# 10. League Table (Quant vs. Guru Audit), Auto-Bench & Closed-Bar Radar
 # =========================================================
 radar_records = []
 league_records = []
@@ -1208,20 +1129,12 @@ bull_pitch_count = 0
 power_buckets = {}
 oos_selected_net_r = 0.0
 
-board_manip_wins = 0
-board_manip_losses = 0
-board_manip_pruned = 0
-board_manip_pips = 0.0
-board_real_wins = 0
-board_real_losses = 0
-
 for label, df_item in market_data.items():
     sym = WATCHLIST[label]
     is_jpy, is_crypto, is_gold, is_usd_unit, p_dec, pip_scale, metric_label = get_asset_specs(sym)
     bt_df = calculate_historical_performance(
         df_item, label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label,
-        target_rr, trade_management, stop_model, loss_cooldown_bars, spread_r_penalty,
-        tp1_r=manip_tp1_r, use_limit_mode=use_limit_exec
+        target_rr, trade_management, stop_model, loss_cooldown_bars, spread_r_penalty, tp1_r_level
     )
     if not bt_df.empty:
         comp = bt_df[bt_df['Result'].isin(['WIN', 'LOSS', 'SCRATCH'])]
@@ -1236,25 +1149,17 @@ for label, df_item in market_data.items():
         pf = (gross_win / gross_loss) if gross_loss > 0 else (9.99 if gross_win > 0 else 0.0)
         eq_s = pd.concat([pd.Series([0.0]), comp['r_numeric'].cumsum().reset_index(drop=True)], ignore_index=True)
         m_dd = float((eq_s - eq_s.cummax()).min())
+        guru_tp1_wr, guru_trash_wr, tp1_cnt = compute_guru_metrics(comp)
 
         first_half_r = float(comp.loc[~comp['is_recent_half'], 'r_numeric'].sum())
         second_half_r = float(comp.loc[comp['is_recent_half'], 'r_numeric'].sum())
         if first_half_r > 0:
             oos_selected_net_r += second_half_r
-
-        m_stats = compute_manipulated_metrics(comp, manip_count_tp1, manip_prune_pct)
     else:
-        w_cnt = l_cnt = b_cnt = 0
-        wr = n_r = pf = m_dd = first_half_r = second_half_r = 0.0
-        m_stats = {"wins": 0, "tp1_wins": 0, "losses": 0, "pruned": 0, "wr": 0.0, "pips": 0.0}
+        w_cnt = l_cnt = b_cnt = tp1_cnt = 0
+        wr = n_r = pf = m_dd = first_half_r = second_half_r = guru_tp1_wr = guru_trash_wr = 0.0
 
-    board_real_wins += w_cnt
-    board_real_losses += l_cnt
-    board_manip_wins += m_stats["wins"]
-    board_manip_losses += m_stats["losses"]
-    board_manip_pruned += m_stats["pruned"]
-    board_manip_pips += m_stats["pips"]
-
+    # Auto-Bench strictly follows True Quant Expectancy (never Guru WR)
     is_benched = bool(auto_bench_losers and (n_r <= 0.0 or pf < 1.0))
     if is_benched:
         benched_pitches.add(label)
@@ -1264,48 +1169,24 @@ for label, df_item in market_data.items():
         "wins": w_cnt, "be": b_cnt, "losses": l_cnt,
         "wr": wr, "pf": pf, "max_dd": m_dd, "net_r": n_r,
         "oos_r": second_half_r, "benched": is_benched,
-        "manip": m_stats
+        "guru_tp1_wr": guru_tp1_wr, "guru_trash_wr": guru_trash_wr, "tp1_cnt": tp1_cnt
     }
-
     if (w_cnt + l_cnt + b_cnt) > 0:
-        if "Manipulated" in wr_display_mode:
-            league_records.append({
-                "Pitch": label,
-                "Roster": "🪑 BENCHED" if is_benched else "🟢 STARTING XI",
-                "Claimed Record": f"{m_stats['wins']}W ({m_stats['tp1_wins']} TP1) - {m_stats['losses']}L",
-                "Pruned": f"-{m_stats['pruned']}L",
-                "Inflated WR": f"{m_stats['wr']:.1f}%",
-                "Claimed Pips/Pts": f"{m_stats['pips']:+.1f}",
-                "_sort_key": m_stats["wr"]
-            })
-        elif "Side-by-Side" in wr_display_mode:
-            league_records.append({
-                "Pitch": label,
-                "Roster": "🪑 BENCHED" if is_benched else "🟢 STARTING XI",
-                "Real WR": f"{wr:.1f}%",
-                "🎭 Inflated WR": f"{m_stats['wr']:.1f}%",
-                "Spread": f"+{m_stats['wr'] - wr:.1f}%",
-                "Profit Factor": f"{pf:.2f}",
-                "Real Net R": f"{n_r:+.2f} R",
-                "🎭 Pips": f"{m_stats['pips']:+.1f}",
-                "_sort_key": n_r
-            })
-        else:
-            league_records.append({
-                "Pitch": label,
-                "Roster": "🪑 BENCHED" if is_benched else "🟢 STARTING XI",
-                "Plays": w_cnt + l_cnt + b_cnt,
-                "Record (W-BE-L)": f"{w_cnt}W - {b_cnt}BE - {l_cnt}L",
-                "Win Rate": f"{wr:.1f}%",
-                "Profit Factor": f"{pf:.2f}",
-                "Max DD": f"{m_dd:.2f} R",
-                "Last 50% R": f"{second_half_r:+.2f} R",
-                "Net R": f"{n_r:+.2f} R",
-                "_sort_key": n_r
-            })
-
-board_real_wr = (board_real_wins / max(board_real_wins + board_real_losses, 1)) * 100.0
-board_manip_wr = (board_manip_wins / max(board_manip_wins + board_manip_losses, 1)) * 100.0
+        row_dict = {
+            "Pitch": label,
+            "Roster": "🪑 BENCHED" if is_benched else "🟢 STARTING XI",
+            "Plays": w_cnt + l_cnt + b_cnt,
+            "Record (W-BE-L)": f"{w_cnt}W - {b_cnt}BE - {l_cnt}L",
+            "True WR": f"{wr:.1f}%",
+        }
+        if show_guru_audit:
+            row_dict["🤡 Guru TP1 WR"] = f"{guru_tp1_wr:.1f}%"
+            row_dict["🤡 Trash-2L WR"] = f"{guru_trash_wr:.1f}%"
+        row_dict["Profit Factor"] = f"{pf:.2f}"
+        row_dict["Max DD"] = f"{m_dd:.2f} R"
+        row_dict["Last 50% R"] = f"{second_half_r:+.2f} R"
+        row_dict["Net R"] = round(n_r, 2)
+        league_records.append(row_dict)
 
 for label, df_item in market_data.items():
     live_bar = df_item.iloc[-1]
@@ -1339,16 +1220,16 @@ for label, df_item in market_data.items():
     if quote_c and base_c not in ("XAU", "BTC"):
         power_buckets.setdefault(quote_c, []).append(-z_score)
 
-    entry_ref_tmp = float(closed_bar['Tempo_20EMA']) if use_limit_exec else float(closed_bar['Close'])
-    stop_dist_tmp = compute_stop_distance(df_item, len(df_item) - 2, in_poss_tmp, is_usd_unit, pip_scale, stop_model, entry_override=entry_ref_tmp)
+    stop_dist_tmp = compute_stop_distance(df_item, len(df_item) - 2, in_poss_tmp, is_usd_unit, pip_scale, stop_model)
     stop_units_tmp = stop_dist_tmp / pip_scale
 
     c_buy = bool(closed_bar['Striker_Buy'])
     c_sell = bool(closed_bar['Striker_Sell'])
     f_buy = bool(live_bar['Striker_Buy'])
     f_sell = bool(live_bar['Striker_Sell'])
+    is_ext_tmp = abs(float(closed_bar['Ext_ATR'])) > max_extension_atr
 
-    status = "🪑 BENCHED" if is_benched else "STANDBY"
+    status = "🪑 BENCHED" if is_benched else ("🚫 EXTENDED" if (enforce_ext_gate and is_ext_tmp) else "STANDBY")
     if not is_benched:
         if c_buy:
             if shield_trip:
@@ -1378,11 +1259,11 @@ for label, df_item in market_data.items():
         "Instrument": label,
         "Signal": status,
         f"{htf_tf.upper()} Anchor": htf_state,
+        "20 EMA Dist": f"{closed_bar['Ext_ATR']:+.2f} ATR",
         "News Shield": news_col,
         "Session": session_name if session_ok else "LOW VOL",
         "Live Price": f"{live_bar['Close']:.{p_dec}f}",
         "ADX": f"{closed_bar['ADX']:.1f}",
-        "RSI": f"{closed_bar['RSI']:.1f}",
         "Defensive SL": sl_display
     })
 
@@ -1413,7 +1294,7 @@ st.markdown(f"""
 <div class="hud-sub">
 <span class="live-dot"></span>TELEMETRY ONLINE &nbsp;|&nbsp;
 PITCH CLOCK: {now_est.strftime('%H:%M:%S EST')} &nbsp;|&nbsp;
-{timeframe.upper()} ({'LIMIT 20 EMA' if use_limit_exec else 'MARKET CLOSE'}) &nbsp;|&nbsp;
+PRIMARY: {timeframe.upper()} ({entry_mode.split()[0].upper()}) &nbsp;|&nbsp;
 ACTIVE XI: {active_roster_count}/{len(market_data)} &nbsp;|&nbsp;
 {kz_status}
 </div>
@@ -1514,7 +1395,7 @@ with col_meta_r:
 <div><span class="kernel-line-pri">[SYS // {now_est.strftime('%H:%M:%S EST')}]</span> AUTH VERIFIED &gt; OPERATOR <b>{safe_op_html}</b></div>
 <div><span class="kernel-line-ok">[MTF // SYNC #{refresh_cycle:03d}]</span> {timeframe.upper()} + {htf_tf.upper()} 50 EMA &gt; {bench_txt}</div>
 <div><span class="{news_kernel_cls}">[NEWS // SHIELD]</span> {news_kernel_txt}</div>
-<div><span class="kernel-line-pri">[RADAR // LOCKS]</span> {lock_summary} &gt; SPREAD -{spread_r_penalty:.2f}R</div>
+<div><span class="kernel-line-pri">[RADAR // LOCKS]</span> {lock_summary} &gt; EXT ≤ {max_extension_atr:.1f} ATR</div>
 <div><span class="{corr_cls}">[RISK // GUARD]</span> {corr_line}</div>
 </div>
 """, unsafe_allow_html=True)
@@ -1722,42 +1603,27 @@ with st.expander("📡 ALL-PITCH RADAR MATRIX (CLOSED-BAR SYNCED)", expanded=Tru
                 return 1
             if "🚨" in s or "⏸️" in s:
                 return 2
+            if "EXTENDED" in s:
+                return 3
             if "BENCHED" in s:
-                return 4
-            return 3
+                return 5
+            return 4
         radar_df['Rank'] = radar_df['Signal'].apply(rank_signal)
         radar_df = radar_df.sort_values(by=['Rank', 'Instrument']).drop(columns=['Rank'])
         st.dataframe(radar_df, use_container_width=True, hide_index=True)
 
-tab_col1, tab_col2 = st.columns([1.38, 1.0])
+tab_col1, tab_col2 = st.columns([1.45, 0.90])
 with tab_col1:
-    with st.expander(f"🏆 LEAGUE TABLE // {wr_display_mode.upper()} ({timeframe.upper()})", expanded=True):
-        if "Real Quant" not in wr_display_mode:
-            st.markdown(f"""
-<div class="manip-banner">
-<div>
-<span style="font-family:'Orbitron',sans-serif; font-size:0.78rem; font-weight:700; color:{T['secondary']}; letter-spacing:0.1em;">
-🎭 MARKETING HEADLINE LEDGER
-</span>
-<div style="font-family:'JetBrains Mono',monospace; font-size:0.70rem; color:#94a3b8; margin-top:2px;">
-TP1={manip_tp1_r:.2f}R counts as WIN &nbsp;|&nbsp; {board_manip_pruned} losses pruned ({manip_prune_pct}%) &nbsp;|&nbsp; Real Board WR: {board_real_wr:.1f}%
-</div>
-</div>
-<div style="text-align:right; font-family:'JetBrains Mono',monospace;">
-<span style="font-size:1.25rem; font-weight:700; color:{T['secondary']};">{board_manip_wr:.1f}% WIN</span>
-<div style="font-size:0.72rem; color:#cbd5e1;">{board_manip_wins}W - {board_manip_losses}L &nbsp;|&nbsp; {board_manip_pips:+.1f} PIPS/PTS</div>
-</div>
-</div>
-""", unsafe_allow_html=True)
-
+    with st.expander(f"🏆 LEAGUE TABLE // QUANT EXPECTANCY {'vs. GURU AUDIT ' if show_guru_audit else ''}({timeframe.upper()})", expanded=True):
         if league_records:
-            lg_df = pd.DataFrame(league_records).sort_values(by="_sort_key", ascending=False).drop(columns=["_sort_key"])
+            lg_df = pd.DataFrame(league_records).sort_values(by="Net R", ascending=False)
             active_net_r = sum(v["net_r"] for v in league_lookup.values() if not v["benched"])
             total_net_r = sum(v["net_r"] for v in league_lookup.values())
             st.caption(
-                f"STARTING XI REAL NET: {active_net_r:+.2f} R  |  OOS LAST 50%: {oos_selected_net_r:+.2f} R  |  "
-                f"FULL BOARD: {total_net_r:+.2f} R  |  SPREAD: -{spread_r_penalty:.2f}R"
+                f"STARTING XI NET: {active_net_r:+.2f} R  |  OOS FORWARD (LAST 50%): {oos_selected_net_r:+.2f} R  |  "
+                f"FULL BOARD: {total_net_r:+.2f} R  |  SPREAD: -{spread_r_penalty:.2f}R/trade"
             )
+            lg_df["Net R"] = lg_df["Net R"].apply(lambda x: f"{x:+.2f} R")
             st.dataframe(lg_df, use_container_width=True, hide_index=True)
         else:
             st.caption("No closed plays recorded on this timeframe window.")
@@ -1779,7 +1645,7 @@ with tab_col2:
 st.write("---")
 
 # =========================================================
-# 12. Pitch Focus, 3-TF Confirmation Matrix, Blocker Diagnosis & AI Voice
+# 12. Pitch Focus, 6-TF Flow Strip, 3-TF Scorecard, Blocker Diagnosis & Ticket
 # =========================================================
 pitch_options = list(market_data.keys())
 if "selected_pitch_key" not in st.session_state or st.session_state.selected_pitch_key not in pitch_options:
@@ -1796,11 +1662,12 @@ session_ok, session_name = is_session_active(selected_label)
 sel_news_blocked, sel_news_ev, sel_news_mins = evaluate_news_shield(pair, red_news_events, now_utc)
 sel_shield_trip = enforce_news_shield and sel_news_blocked
 sel_benched = selected_label in benched_pitches
-sel_stats = league_lookup.get(selected_label, {"plays": 0, "wr": 0.0, "pf": 0.0, "net_r": 0.0, "max_dd": 0.0, "manip": {"wr": 0.0, "pips": 0.0}})
+sel_stats = league_lookup.get(selected_label, {"plays": 0, "wr": 0.0, "pf": 0.0, "net_r": 0.0, "max_dd": 0.0, "guru_tp1_wr": 0.0, "guru_trash_wr": 0.0})
 
 is_jpy, is_crypto, is_gold, is_usd_unit, p_dec, pip_scale, metric_label = get_asset_specs(pair)
 in_possession = bool(closed_row['Close'] > closed_row['Midfield_200EMA'])
 htf_is_bull = bool(closed_row.get('HTF_Bull', False))
+htf_is_bear = bool(closed_row.get('HTF_Bear', False))
 pdh_val, pdl_val = compute_goal_lines(df)
 
 confirmed_buy = bool(closed_row['Striker_Buy'])
@@ -1808,22 +1675,50 @@ confirmed_sell = bool(closed_row['Striker_Sell'])
 forming_buy = bool(latest['Striker_Buy'])
 forming_sell = bool(latest['Striker_Sell'])
 
+# Compute 9-rule Blocker Diagnostics on closed bar
+bias_bull_diag, passed_9, checks_9, blockers_9 = evaluate_pitch_diagnostics(
+    closed_row, htf_is_bull, htf_is_bear, adx_min, max_extension_atr,
+    enforce_ext_gate, session_ok, sel_news_blocked, enforce_news_shield, p_dec
+)
+
+# Swing Support / Resistance Structure Band (Last 24 closed bars)
+struct_slice = df.iloc[max(0, len(df) - 26):len(df) - 1]
+swing_support = float(struct_slice['Low'].min())
+swing_resist = float(struct_slice['High'].max())
+struct_range = max(swing_resist - swing_support, float(closed_row['ATR_14']), 1e-6)
+price_loc_pct = float(np.clip(((float(latest['Close']) - swing_support) / struct_range) * 100.0, 2.0, 98.0))
+
+# Hard "Changes If" Invalidation Level
+if bias_bull_diag:
+    inval_px = min(float(closed_row['Midfield_200EMA']), swing_support)
+    inval_text = f"CHANGES IF: {timeframe.upper()} close below {inval_px:.{p_dec}f} invalidates bullish continuation."
+else:
+    inval_px = max(float(closed_row['Midfield_200EMA']), swing_resist)
+    inval_text = f"CHANGES IF: {timeframe.upper()} close above {inval_px:.{p_dec}f} invalidates bearish continuation."
+
+# Entry Price (Market vs. 20 EMA Limit) & 3-Tier Target Ladder
 ref_idx = (len(df) - 2) if (confirmed_buy or confirmed_sell) else (len(df) - 1)
-ref_bar = df.iloc[ref_idx]
 pine_is_long = True if (confirmed_buy or (not confirmed_sell and forming_buy)) else (
     False if (confirmed_sell or forming_sell) else in_possession
 )
+use_limit_entry = "Limit" in entry_mode
+if use_limit_entry:
+    pine_entry = float(closed_row['Tempo_20EMA'])
+else:
+    pine_entry = float(closed_row['Close']) if (confirmed_buy or confirmed_sell) else float(latest['Close'])
 
-pine_entry = float(ref_bar['Tempo_20EMA']) if use_limit_exec else float(ref_bar['Close'])
 stop_distance_price = compute_stop_distance(df, ref_idx, pine_is_long, is_usd_unit, pip_scale, stop_model, entry_override=pine_entry)
 stop_metric = stop_distance_price / pip_scale
+entry_band_half = float(closed_row['ATR_14']) * 0.12
+entry_band_lo = pine_entry - entry_band_half
+entry_band_hi = pine_entry + entry_band_half
 
 tp_mult = float(target_rr)
 pine_sl = (pine_entry - stop_distance_price) if pine_is_long else (pine_entry + stop_distance_price)
-pine_tp = (pine_entry + stop_distance_price * tp_mult) if pine_is_long else (pine_entry - stop_distance_price * tp_mult)
-pine_tp1 = (pine_entry + stop_distance_price * manip_tp1_r) if pine_is_long else (pine_entry - stop_distance_price * manip_tp1_r)
+pine_tp1 = (pine_entry + stop_distance_price * tp1_r_level) if pine_is_long else (pine_entry - stop_distance_price * tp1_r_level)
+pine_tp2 = (pine_entry + stop_distance_price * tp_mult) if pine_is_long else (pine_entry - stop_distance_price * tp_mult)
+pine_tp3 = (pine_entry + stop_distance_price * tp3_r_level) if pine_is_long else (pine_entry - stop_distance_price * tp3_r_level)
 pine_dir_txt = "LONG" if pine_is_long else "SHORT"
-exec_tag = "LIMIT 20 EMA" if use_limit_exec else "MARKET CLOSE"
 
 # Sizing Telemetry
 risk_dollars = account_nav * risk_pct
@@ -1831,13 +1726,13 @@ if is_usd_unit:
     margin_rate = 0.50 if is_crypto else 0.05
     max_margin_dollars = account_nav * max_margin_pct
     units_by_risk = risk_dollars / max(stop_distance_price, 1e-6)
-    units_by_margin = max_margin_dollars / max(pine_entry * margin_rate, 1e-6)
+    units_by_margin = max_margin_dollars / max(latest['Close'] * margin_rate, 1e-6)
     allowed_units = min(units_by_risk, units_by_margin)
-    required_margin = allowed_units * pine_entry * margin_rate
+    required_margin = allowed_units * latest['Close'] * margin_rate
     sizing_label = f"{allowed_units:.3f} BTC" if is_crypto else f"{allowed_units:.2f} oz XAU"
 else:
     margin_rate = 0.05 if is_jpy else 0.02
-    pip_value_std_lot = (pip_scale / pine_entry) * 100_000 if is_jpy else 10.0
+    pip_value_std_lot = (pip_scale / latest['Close']) * 100_000 if is_jpy else 10.0
     lots_by_risk = risk_dollars / max(stop_metric * pip_value_std_lot, 1e-6)
     max_margin_dollars = account_nav * max_margin_pct
     margin_per_lot = 100_000.0 * margin_rate
@@ -1860,10 +1755,10 @@ roster_chip_html = (
 )
 
 st.markdown(f"""
-<div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 0.85rem;">
+<div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 0.75rem;">
 <h2 style="margin: 0; font-size: 1.38rem; color: #f8fafc;">
 PITCH FOCUS: <span style="color:{T['primary']};">{selected_label}</span>
-<span style="font-size: 0.85rem; color: #64748b;">[{timeframe.upper()} · {exec_tag}]</span>
+<span style="font-size: 0.85rem; color: #64748b;">[{timeframe.upper()} · {passed_9}/9 CONFIRMED]</span>
 </h2>
 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
 {roster_chip_html}
@@ -1877,17 +1772,50 @@ MACRO {htf_tf.upper()}: {htf_badge_txt}
 </div>
 """, unsafe_allow_html=True)
 
+# --- 6-Timeframe Flow Strip (Selected Pitch Only, Cached) ---
+flow_frames_cache = {}
+flow_pods_html = []
+for tf_lbl, tf_code, tf_per in FLOW_TIMEFRAMES:
+    if tf_code == timeframe:
+        raw_f = df
+    else:
+        raw_f = download_ltf_ticker(pair, tf_code, tf_per) if tf_code in ("5m", "15m") else download_htf_ticker(pair, tf_code, tf_per)
+    if raw_f is not None and len(raw_f) >= 50:
+        f_close = float(raw_f['Close'].iloc[-2])
+        f_e20 = float(raw_f['Close'].ewm(span=20, adjust=False).mean().iloc[-2])
+        f_e50 = float(raw_f['Close'].ewm(span=50, adjust=False).mean().iloc[-2])
+        flow_frames_cache[tf_code] = raw_f
+        if f_close > f_e20 and f_close > f_e50:
+            fl_txt, fl_col = "🟢 BULL", T['secondary']
+        elif f_close < f_e20 and f_close < f_e50:
+            fl_txt, fl_col = "🔴 BEAR", T['danger']
+        else:
+            fl_txt, fl_col = "⚪ MIXED", "#94a3b8"
+    else:
+        fl_txt, fl_col = "— N/A", "#64748b"
+
+    active_ring = f"border-color: {T['primary']}; box-shadow: 0 0 12px rgba({T['primary_rgb']}, 0.28);" if tf_code == timeframe else ""
+    flow_pods_html.append(
+        f'<div class="flow-pod" style="{active_ring}">'
+        f'<div class="flow-tf">{tf_lbl}</div>'
+        f'<div class="flow-state" style="color:{fl_col};">{fl_txt}</div>'
+        f'</div>'
+    )
+st.markdown(f'<div class="flow-grid">{"".join(flow_pods_html)}</div>', unsafe_allow_html=True)
+
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Live Market Price", price_fmt, f"{'20 EMA Limit' if use_limit_exec else 'Close Ref'}: {pine_entry:.{p_dec}f}")
+c1.metric("Live Market Price", price_fmt, delta=f"{closed_row['Ext_ATR']:+.2f} ATR vs 20 EMA")
 c2.metric("ADX Velocity (Closed)", f"{closed_row['ADX']:.1f}", delta=f"+DI {closed_row['Plus_DI']:.0f} / -DI {closed_row['Minus_DI']:.0f}")
-c3.metric("Defensive Stop", f"{stop_metric:.1f} {metric_label}", f"TP1: +{stop_metric*manip_tp1_r:.1f} | TP2: +{stop_metric*target_rr:.1f}")
+c3.metric("Defensive Stop", f"{stop_metric:.1f} {metric_label}", f"TP1 +{stop_metric*tp1_r_level:.1f} | TP2 +{stop_metric*target_rr:.1f}")
 c4.metric(f"Strict Size ({risk_pct*100:.1f}%)", sizing_label, f"Margin: ${required_margin:,.2f}")
 
-# --- Squad Alignment Strip ---
+# --- Squad Alignment + Support/Resistance Structure Band ---
 fan_is_bull = bool(closed_row['Tempo_20EMA'] > closed_row['Midfield_200EMA'])
 di_is_bull = bool(closed_row['Plus_DI'] > closed_row['Minus_DI'])
 dist_to_pdh = (pdh_val - latest['Close']) / pip_scale
 dist_to_pdl = (latest['Close'] - pdl_val) / pip_scale
+ext_now = float(closed_row['Ext_ATR'])
+ext_col = T['danger'] if abs(ext_now) > max_extension_atr else T['secondary']
 news_tile_txt = f"🚨 LOCKED ({int(sel_news_mins)}m)" if sel_news_blocked and sel_news_ev else "🟢 CLEAR"
 news_tile_col = T['danger'] if sel_news_blocked else T['secondary']
 
@@ -1895,17 +1823,26 @@ st.markdown(f"""
 <div class="squad-grid">
 <div class="squad-tile"><div class="squad-lbl">EMA Fan (20 vs 200)</div><div class="squad-val" style="color:{T['secondary'] if fan_is_bull else T['danger']};">{'BULL STACK' if fan_is_bull else 'BEAR STACK'}</div></div>
 <div class="squad-tile"><div class="squad-lbl">DI Momentum</div><div class="squad-val" style="color:{T['secondary'] if di_is_bull else T['danger']};">{'+DI DOMINANT' if di_is_bull else '-DI DOMINANT'}</div></div>
-<div class="squad-tile"><div class="squad-lbl">Macro ({htf_tf.upper()} 50)</div><div class="squad-val" style="color:{htf_badge_color};">{htf_badge_txt}</div></div>
+<div class="squad-tile"><div class="squad-lbl">Extension Gate</div><div class="squad-val" style="color:{ext_col};">{ext_now:+.2f} ATR ({'EXTENDED' if abs(ext_now) > max_extension_atr else 'CONTROLLED'})</div></div>
 <div class="squad-tile"><div class="squad-lbl">Goal Lines (PDH / PDL)</div><div class="squad-val" style="color:{T['primary']};">+{dist_to_pdh:.1f} / -{dist_to_pdl:.1f} {metric_label}</div></div>
 <div class="squad-tile"><div class="squad-lbl">Red-Folder Shield</div><div class="squad-val" style="color:{news_tile_col};">{news_tile_txt}</div></div>
 </div>
+<div class="hud-card" style="padding:10px 16px; margin-bottom:12px;">
+<div style="display:flex; justify-content:space-between; font-family:'JetBrains Mono',monospace; font-size:0.74rem;">
+<span style="color:{T['secondary']};">SUPPORT BAND: <b>{swing_support:.{p_dec}f}</b></span>
+<span style="color:{T['primary']};">STRUCTURE LOCATION: <b>{price_loc_pct:.0f}%</b> ({'NEAR SUPPORT' if price_loc_pct < 30 else ('NEAR RESISTANCE' if price_loc_pct > 70 else 'MID-RANGE')})</span>
+<span style="color:{T['danger']};">RESISTANCE BAND: <b>{swing_resist:.{p_dec}f}</b></span>
+</div>
+<div class="struct-bar-wrap"><div class="struct-dot" style="left:{price_loc_pct:.1f}%;"></div></div>
+</div>
 """, unsafe_allow_html=True)
 
-# --- 3-Column Tactical Row: Directive (with Blocker Diagnosis) | Spider Radar | DEFCON Gauge ---
-col_dir, col_spider, col_defcon = st.columns([1.48, 0.94, 0.88])
+# --- 3-Column Tactical Row: Directive Ticket + Blockers | Spider Radar | DEFCON Gauge ---
+col_dir, col_spider, col_defcon = st.columns([1.50, 0.92, 0.88])
 
 mgmt_note = "PURE TARGET/STOP (NO BREAKEVEN)" if "No Breakeven" in trade_management else f"RATCHET TO BE AT +1.0R ({stop_metric:.1f} {metric_label})"
 
+# 6-Axis Confluence Spider Radar
 bias_bull = in_possession
 sc_fan = 100.0 if (fan_is_bull == bias_bull) else 35.0
 sc_htf = 100.0 if (htf_is_bull == bias_bull) else 25.0
@@ -1918,38 +1855,6 @@ radar_vals = [sc_fan, sc_htf, sc_adx, sc_di, sc_sess, sc_news]
 radar_cats = ["Trend Fan", "HTF Macro", "ADX Vel.", "DI Dom.", "Session", "News Clr"]
 avg_confluence = float(np.mean(radar_vals))
 
-bias_dir_diag, active_blockers = diagnose_trade_blockers(
-    closed_row, session_ok, sel_shield_trip, sel_benched, use_htf, adx_min, pullback_atr_depth, htf_tf
-)
-
-# Current pitch 9-rule score for logging onto Play Cards
-_, sel_conf_score, _ = evaluate_tf_checklist(df, session_ok, sel_shield_trip, adx_min, use_htf)
-
-def append_play_card(side_str, entry_p, sl_p, tp1_p, tp2_p, state_lbl):
-    st.session_state.signal_journal.append({
-        "id": uuid.uuid4().hex[:8],
-        "Logged (EST)": now_est.strftime("%Y-%m-%d %H:%M"),
-        "Pitch": selected_label,
-        "Symbol": pair,
-        "TF": timeframe.upper(),
-        "Side": side_str,
-        "Order": exec_tag,
-        "Status": "OPEN",
-        "State": state_lbl,
-        "Entry": round(entry_p, p_dec),
-        "SL": round(sl_p, p_dec),
-        "TP1": round(tp1_p, p_dec),
-        "TP2": round(tp2_p, p_dec),
-        "RiskPips": round(stop_metric, 1),
-        "TP1Pips": round(stop_metric * manip_tp1_r, 1),
-        "TP2Pips": round(stop_metric * tp_mult, 1),
-        "Confirmed": f"{sel_conf_score}/9",
-        "Size": sizing_label,
-        "Confluence": f"{avg_confluence:.0f}%",
-        "ADX": round(float(closed_row['ADX']), 1),
-        "Session": get_session_bucket(now_est)
-    })
-
 with col_dir:
     if sel_shield_trip and sel_news_ev:
         st.markdown(f"""
@@ -1959,8 +1864,9 @@ with col_dir:
 </div>
 <div style="font-family:'JetBrains Mono',monospace; font-size:0.78rem; color:#e2e8f0; margin-top:8px; line-height:1.6;">
 EVENT: <b>[{sel_news_ev['country']}] {html.escape(sel_news_ev['title'])}</b> ({sel_news_ev['time_est']})<br>
-WINDOW: {int(sel_news_mins)}m from release — High-volatility whip risk. Wait for structure to settle.
+WINDOW: {int(sel_news_mins)}m from release — High-volatility whip risk. Wait for post-release structure.
 </div>
+<div class="inval-strip">⚠️ {inval_text}</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1968,112 +1874,110 @@ WINDOW: {int(sel_news_mins)}m from release — High-volatility whip risk. Wait f
         st.markdown(f"""
 <div class="directive-box" style="background: rgba(30, 22, 5, 0.85); border: 1px solid {T['warn']}; border-left: 5px solid {T['warn']};">
 <div style="font-family:'Orbitron',sans-serif; font-size:0.92rem; font-weight:900; color:{T['warn']}; letter-spacing:0.1em;">
-🪑 NO TRADE // PITCH AUTO-BENCHED
+🪑 NO TRADE // PITCH AUTO-BENCHED BY QUANT FILTER
 </div>
 <div style="font-family:'JetBrains Mono',monospace; font-size:0.78rem; color:#cbd5e1; margin-top:8px; line-height:1.55;">
-{selected_label} is at <b>{sel_stats['net_r']:+.2f} R</b> (PF {sel_stats['pf']:.2f}) on `{timeframe.upper()}`.<br>
+{selected_label} True Quant Net R is <b>{sel_stats['net_r']:+.2f} R</b> (PF {sel_stats['pf']:.2f}) on `{timeframe.upper()}`.<br>
 Uncheck <b>Auto-Bench Negative-R Pitches</b> in the Command Deck to override.
 </div>
+<div class="inval-strip">⚠️ {inval_text}</div>
 </div>
 """, unsafe_allow_html=True)
 
-    elif confirmed_buy and session_ok:
+    elif (confirmed_buy or confirmed_sell) and session_ok:
+        is_long_lock = confirmed_buy
+        lock_col = T['secondary'] if is_long_lock else T['danger']
+        lock_rgb = T['secondary_rgb'] if is_long_lock else T['danger_rgb']
+        lock_hdr = f"🟢 CONFIRMED LOCK // {'LIMIT' if use_limit_entry else 'MARKET'} BUY (LONG)" if is_long_lock else f"🔴 CONFIRMED LOCK // {'LIMIT' if use_limit_entry else 'MARKET'} SELL (SHORT)"
         st.markdown(f"""
-<div class="directive-box" style="background: linear-gradient(135deg, rgba({T['secondary_rgb']}, 0.14), rgba(5, 15, 25, 0.92)); border: 1px solid {T['secondary']}; border-left: 5px solid {T['secondary']}; box-shadow: 0 0 28px rgba({T['secondary_rgb']}, 0.16);">
-<div style="font-family: 'Orbitron', sans-serif; font-size: 0.96rem; font-weight: 900; color: {T['secondary']}; letter-spacing: 0.09em;">
-🟢 CONFIRMED LOCK // {exec_tag} BUY (LONG)
+<div class="directive-box" style="background: linear-gradient(135deg, rgba({lock_rgb}, 0.15), rgba(5, 12, 24, 0.94)); border: 1px solid {lock_col}; border-left: 5px solid {lock_col}; box-shadow: 0 0 28px rgba({lock_rgb}, 0.16);">
+<div style="font-family: 'Orbitron', sans-serif; font-size: 0.96rem; font-weight: 900; color: {lock_col}; letter-spacing: 0.1em;">
+{lock_hdr}
 </div>
 <div class="directive-grid">
-<div class="directive-cell"><div class="directive-label">Entry ({'20 EMA' if use_limit_exec else 'Close'})</div><div class="directive-val">{pine_entry:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">Stop Loss</div><div class="directive-val" style="color:{T['danger']};">{pine_sl:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">TP1 ({manip_tp1_r:.2f}R)</div><div class="directive-val" style="color:{T['warn']};">{pine_tp1:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">TP2 ({tp_mult:.1f}R)</div><div class="directive-val" style="color:{T['secondary']};">{pine_tp:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Entry ({'20 EMA' if use_limit_entry else 'Close'})</div><div class="directive-val">{pine_entry:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Stop Loss (-1R)</div><div class="directive-val" style="color:{T['danger']};">{pine_sl:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">TP1 (+{tp1_r_level}R)</div><div class="directive-val" style="color:{T['primary']};">{pine_tp1:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">TP2 (+{tp_mult:.1f}R)</div><div class="directive-val" style="color:{T['secondary']};">{pine_tp2:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">TP3 (+{tp3_r_level}R)</div><div class="directive-val" style="color:{T['warn']};">{pine_tp3:.{p_dec}f}</div></div>
+<div class="directive-cell"><div class="directive-label">Risk Size</div><div class="directive-val" style="color:#f8fafc;">{sizing_label}</div></div>
 </div>
 <div style="font-family: 'JetBrains Mono', monospace; font-size: 0.73rem; color: #cbd5e1; margin-top: 9px;">
-SIZE: {sizing_label} // ADX {closed_row['ADX']:.1f} // {mgmt_note}
+EXECUTION ZONE: <b>{entry_band_lo:.{p_dec}f} – {entry_band_hi:.{p_dec}f}</b> &nbsp;|&nbsp; ADX {closed_row['ADX']:.1f} &nbsp;|&nbsp; {mgmt_note}
 </div>
+<div class="inval-strip">⚠️ {inval_text}</div>
 </div>
 """, unsafe_allow_html=True)
         st.code(
-            f"{exec_tag} BUY {selected_label} | ENTRY: {pine_entry:.{p_dec}f} | SL: {pine_sl:.{p_dec}f} | TP1: {pine_tp1:.{p_dec}f} | TP2: {pine_tp:.{p_dec}f} | SIZE: {sizing_label}",
-            language="text"
-        )
-
-    elif confirmed_sell and session_ok:
-        st.markdown(f"""
-<div class="directive-box" style="background: linear-gradient(135deg, rgba({T['danger_rgb']}, 0.15), rgba(15, 5, 15, 0.92)); border: 1px solid {T['danger']}; border-left: 5px solid {T['danger']}; box-shadow: 0 0 28px rgba({T['danger_rgb']}, 0.16);">
-<div style="font-family: 'Orbitron', sans-serif; font-size: 0.96rem; font-weight: 900; color: {T['danger']}; letter-spacing: 0.09em;">
-🔴 CONFIRMED LOCK // {exec_tag} SELL (SHORT)
-</div>
-<div class="directive-grid">
-<div class="directive-cell"><div class="directive-label">Entry ({'20 EMA' if use_limit_exec else 'Close'})</div><div class="directive-val">{pine_entry:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">Stop Loss</div><div class="directive-val" style="color:{T['danger']};">{pine_sl:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">TP1 ({manip_tp1_r:.2f}R)</div><div class="directive-val" style="color:{T['warn']};">{pine_tp1:.{p_dec}f}</div></div>
-<div class="directive-cell"><div class="directive-label">TP2 ({tp_mult:.1f}R)</div><div class="directive-val" style="color:{T['secondary']};">{pine_tp:.{p_dec}f}</div></div>
-</div>
-<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.73rem; color: #cbd5e1; margin-top: 9px;">
-SIZE: {sizing_label} // ADX {closed_row['ADX']:.1f} // {mgmt_note}
-</div>
-</div>
-""", unsafe_allow_html=True)
-        st.code(
-            f"{exec_tag} SELL {selected_label} | ENTRY: {pine_entry:.{p_dec}f} | SL: {pine_sl:.{p_dec}f} | TP1: {pine_tp1:.{p_dec}f} | TP2: {pine_tp:.{p_dec}f} | SIZE: {sizing_label}",
+            f"{'BUY' if is_long_lock else 'SELL'} {selected_label} ({'LIMIT' if use_limit_entry else 'MARKET'}) | "
+            f"ENTRY: {pine_entry:.{p_dec}f} ({entry_band_lo:.{p_dec}f}-{entry_band_hi:.{p_dec}f}) | "
+            f"SL: {pine_sl:.{p_dec}f} | TP1: {pine_tp1:.{p_dec}f} | TP2: {pine_tp2:.{p_dec}f} | TP3: {pine_tp3:.{p_dec}f} | SIZE: {sizing_label}",
             language="text"
         )
 
     elif (forming_buy or forming_sell) and session_ok and not sel_benched:
         form_side = "BUY (LONG)" if forming_buy else "SELL (SHORT)"
         st.markdown(f"""
-<div class="directive-box" style="background: rgba(32, 24, 6, 0.85); border: 1px solid {T['warn']}; border-left: 5px solid {T['warn']};">
+<div class="directive-box" style="background: rgba(32, 24, 6, 0.86); border: 1px solid {T['warn']}; border-left: 5px solid {T['warn']};">
 <div style="font-family:'Orbitron',sans-serif; font-size:0.93rem; font-weight:900; color:{T['warn']}; letter-spacing:0.1em;">
-🟡 SETUP FORMING // {form_side} ({exec_tag}) — AWAIT CLOSE
+🟡 SETUP FORMING // {form_side} — AWAIT CANDLE CLOSE
 </div>
-<div style="font-family:'JetBrains Mono',monospace; font-size:0.78rem; color:#e2e8f0; margin-top:8px; line-height:1.6;">
-ENTRY: {pine_entry:.{p_dec}f} | SL: {pine_sl:.{p_dec}f} | TP1: {pine_tp1:.{p_dec}f} | TP2: {pine_tp:.{p_dec}f}<br>
-Telegram alert &amp; confirmed lock trigger once the active `{timeframe.upper()}` candle closes.
+<div style="font-family:'JetBrains Mono',monospace; font-size:0.76rem; color:#e2e8f0; margin-top:8px; line-height:1.6;">
+ZONE: {entry_band_lo:.{p_dec}f}–{entry_band_hi:.{p_dec}f} | SL: {pine_sl:.{p_dec}f}<br>
+TP1: {pine_tp1:.{p_dec}f} | TP2: {pine_tp2:.{p_dec}f} | TP3: {pine_tp3:.{p_dec}f}
 </div>
+<div class="inval-strip">⚠️ {inval_text}</div>
 </div>
 """, unsafe_allow_html=True)
 
     else:
-        blocker_pills_html = "".join(f'<span class="blocker-pill">✕ {html.escape(b)}</span>' for b in active_blockers) or '<span class="blocker-pill">Awaiting Trigger Alignment</span>'
+        blocker_pills_html = "".join(f'<span class="blocker-pill">✕ {html.escape(b)}</span>' for b in blockers_9[:5])
         st.markdown(f"""
-<div class="directive-box" style="background: {T['panel']}; border: 1px solid rgba({T['primary_rgb']}, 0.30); border-left: 4px solid {T['warn']};">
-<div style="font-family: 'Orbitron', sans-serif; font-size: 0.89rem; font-weight: 700; color: {T['warn']}; letter-spacing: 0.09em;">
-🚫 NO TRADE — WAITING FOR {bias_dir_diag} CONFIRMATION ({sel_conf_score}/9)
+<div class="directive-box" style="background: {T['panel']}; border: 1px solid rgba({T['primary_rgb']}, 0.28); border-left: 4px solid {T['primary']};">
+<div style="font-family: 'Orbitron', sans-serif; font-size: 0.90rem; font-weight: 700; color: {T['primary']}; letter-spacing: 0.1em;">
+🛰️ NO TRADE // {passed_9}/9 CONFIRMED — WATCHING {closed_row['Tempo_20EMA']:.{p_dec}f} (20 EMA)
 </div>
-<div style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; color: #94a3b8; margin-top: 6px;">
-EXACT BLOCKERS ON CLOSED {timeframe.upper()} BAR:
+<div style="margin-top:8px;">
+<span style="font-family:'Orbitron',sans-serif; font-size:0.62rem; color:#94a3b8; letter-spacing:0.1em;">ACTIVE BLOCKERS:</span><br>
+{blocker_pills_html if blocker_pills_html else '<span class="blocker-pill">Awaiting closed bar trigger</span>'}
 </div>
-<div style="margin-top:4px;">{blocker_pills_html}</div>
+<div class="inval-strip">⚠️ {inval_text}</div>
 </div>
 """, unsafe_allow_html=True)
 
-    # Action Row: Log Play Card + Log Hedged Opposite (for testing dual-side board) + Pine v6 Sync
-    act_c1, act_c2 = st.columns([1.15, 1.15])
+    act_c1, act_c2 = st.columns([1.05, 1.45])
     with act_c1:
         if st.button(f"📝 LOG {pine_dir_txt} PLAY CARD", use_container_width=True, key=f"log_j_{pair}"):
-            st_lbl = "CONFIRMED" if (confirmed_buy or confirmed_sell) else ("FORMING" if (forming_buy or forming_sell) else "MANUAL")
-            append_play_card(pine_dir_txt, pine_entry, pine_sl, pine_tp1, pine_tp, st_lbl)
-            st.toast(f"Logged {selected_label} {pine_dir_txt} Play Card.")
+            st.session_state.signal_journal.append({
+                "ID": f"WR-{len(st.session_state.signal_journal)+1:03d}",
+                "Logged (EST)": now_est.strftime("%Y-%m-%d %H:%M"),
+                "Pitch": selected_label,
+                "TF": timeframe.upper(),
+                "Order": "LIMIT" if use_limit_entry else "MARKET",
+                "Side": pine_dir_txt,
+                "Status": "OPEN",
+                "Entry": round(pine_entry, p_dec),
+                "SL": round(pine_sl, p_dec),
+                "TP1": round(pine_tp1, p_dec),
+                "TP2": round(pine_tp2, p_dec),
+                "TP3": round(pine_tp3, p_dec),
+                "Size": sizing_label,
+                "Confluence": f"{passed_9}/9 ({avg_confluence:.0f}%)",
+                "Net R": 0.0
+            })
+            st.toast(f"Logged immutable play card for {selected_label} {pine_dir_txt}.")
     with act_c2:
-        opp_dir = "SHORT" if pine_is_long else "LONG"
-        if st.button(f"🔀 LOG HEDGED {opp_dir}", use_container_width=True, key=f"log_h_{pair}"):
-            opp_sl = (pine_entry + stop_distance_price) if pine_is_long else (pine_entry - stop_distance_price)
-            opp_tp1 = (pine_entry - stop_distance_price * manip_tp1_r) if pine_is_long else (pine_entry + stop_distance_price * manip_tp1_r)
-            opp_tp2 = (pine_entry - stop_distance_price * tp_mult) if pine_is_long else (pine_entry + stop_distance_price * tp_mult)
-            append_play_card(opp_dir, pine_entry, opp_sl, opp_tp1, opp_tp2, "HEDGED")
-            st.toast(f"Logged Hedged {selected_label} {opp_dir} Play Card.")
+        st.caption(f"Immutable Audit Journal: {len(st.session_state.signal_journal)} card(s) tracked.")
 
-    with st.expander(f"📋 TRADINGVIEW PINE v6 LEVEL SYNC ({pine_dir_txt} · {exec_tag})", expanded=False):
+    with st.expander(f"📋 TRADINGVIEW PINE v6 LEVEL SYNC ({pine_dir_txt} 3-TIER BRACKET)", expanded=False):
         pine_v6_code = f"""//@version=6
-indicator("War Room Levels // {selected_label}", overlay=true)
-hline({pine_entry:.{p_dec}f}, "Entry ({pine_dir_txt} {exec_tag})", color=color.new(color.aqua, 15), linestyle=hline.style_solid, linewidth=2)
+indicator("War Room v6.2 // {selected_label}", overlay=true)
+hline({pine_entry:.{p_dec}f}, "Entry ({pine_dir_txt})", color=color.new(color.aqua, 15), linestyle=hline.style_solid, linewidth=2)
 hline({pine_sl:.{p_dec}f}, "Stop Loss (-1.0R)", color=color.new(color.red, 10), linestyle=hline.style_dashed, linewidth=2)
-hline({pine_tp1:.{p_dec}f}, "TP1 Scalp (+{manip_tp1_r:.2f}R)", color=color.new(color.yellow, 20), linestyle=hline.style_dotted, linewidth=1)
-hline({pine_tp:.{p_dec}f}, "TP2 Target (+{tp_mult:.1f}R)", color=color.new(color.lime, 10), linestyle=hline.style_dashed, linewidth=2)
-hline({pdh_val:.{p_dec}f}, "PDH Goal Line", color=color.new(color.green, 50), linestyle=hline.style_dotted)
-hline({pdl_val:.{p_dec}f}, "PDL Goal Line", color=color.new(color.maroon, 50), linestyle=hline.style_dotted)"""
+hline({pine_tp1:.{p_dec}f}, "TP1 (+{tp1_r_level}R)", color=color.new(color.teal, 20), linestyle=hline.style_dotted, linewidth=1)
+hline({pine_tp2:.{p_dec}f}, "TP2 (+{tp_mult:.1f}R)", color=color.new(color.lime, 10), linestyle=hline.style_dashed, linewidth=2)
+hline({pine_tp3:.{p_dec}f}, "TP3 (+{tp3_r_level}R)", color=color.new(color.yellow, 20), linestyle=hline.style_dotted, linewidth=1)
+hline({inval_px:.{p_dec}f}, "Invalidation", color=color.new(color.orange, 30), linestyle=hline.style_dotted)"""
         st.code(pine_v6_code, language="pinescript")
 
 with col_spider:
@@ -2099,7 +2003,7 @@ with col_spider:
             radialaxis=dict(visible=True, range=[0, 100], showticklabels=False, gridcolor=f"rgba({T['primary_rgb']}, 0.14)"),
             angularaxis=dict(tickfont=dict(family="JetBrains Mono, monospace", size=9, color="#cbd5e1"), gridcolor=f"rgba({T['primary_rgb']}, 0.14)")
         ),
-        showlegend=False, margin=dict(l=30, r=30, t=38, b=16), height=225
+        showlegend=False, margin=dict(l=28, r=28, t=38, b=16), height=235
     )
     st.plotly_chart(spider_fig, use_container_width=True, key=f"spider_{pair}_{theme_name}")
 
@@ -2125,7 +2029,8 @@ with col_defcon:
         gauge={
             'axis': {'range': [0, 50], 'tickcolor': '#475569', 'tickfont': {'size': 9, 'color': '#64748b'}},
             'bar': {'color': defcon_col, 'thickness': 0.30},
-            'bgcolor': 'rgba(6, 12, 26, 0.7)', 'borderwidth': 1, 'bordercolor': f'rgba({T["primary_rgb"]}, 0.25)',
+            'bgcolor': 'rgba(6, 12, 26, 0.7)', 'borderwidth': 1,
+            'bordercolor': f'rgba({T["primary_rgb"]}, 0.25)',
             'steps': [
                 {'range': [0, adx_min], 'color': f'rgba({T["danger_rgb"]}, 0.14)'},
                 {'range': [adx_min, 32], 'color': f'rgba({T["primary_rgb"]}, 0.14)'},
@@ -2134,40 +2039,49 @@ with col_defcon:
             'threshold': {'line': {'color': '#ffffff', 'width': 2}, 'thickness': 0.8, 'value': adx_min}
         }
     ))
-    gauge_fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", margin=dict(l=16, r=16, t=42, b=10), height=225)
+    gauge_fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", margin=dict(l=16, r=16, t=42, b=10), height=235)
     st.plotly_chart(gauge_fig, use_container_width=True, key=f"defcon_{pair}_{theme_name}")
 
-# --- 3-Timeframe Confirmation Matrix (Selected Pitch Only — Zero Rate-Limit Bloat) ---
-with st.expander(f"🧩 3-TIMEFRAME CONFIRMATION MATRIX // {selected_label.upper()} ({' · '.join(t.upper() for t in TF_TRIO_MAP[timeframe])})", expanded=True):
-    trio_tfs = TF_TRIO_MAP[timeframe]
-    tf_cards_html = []
-    for tf_item in trio_tfs:
-        if tf_item == timeframe:
-            df_sub = df
-        else:
-            cfg_sub = MTF_CONFIG[tf_item]
-            raw_l = download_ltf_ticker(pair, tf_item, cfg_sub["ltf_period"]) if tf_item in ("5m", "15m", "30m") else download_htf_ticker(pair, tf_item, cfg_sub["ltf_period"])
-            raw_h = download_htf_ticker(pair, cfg_sub["htf"], cfg_sub["htf_period"])
-            df_sub = process_mtf_indicators(raw_l, raw_h, use_htf, adx_min, pullback_atr_depth)
-
-        reg_txt, sc_num, chk_list = evaluate_tf_checklist(df_sub, session_ok, sel_shield_trip, adx_min, use_htf)
-        reg_col = T['secondary'] if reg_txt == "BULL" else (T['danger'] if reg_txt == "BEAR" else T['warn'])
-        rows_html = []
-        for lbl_c, ok_c in chk_list:
-            ico = f'<span style="color:{T["secondary"]}; font-weight:700;">✓</span>' if ok_c else '<span style="color:#475569;">✕</span>'
-            txt_c = "#e2e8f0" if ok_c else "#64748b"
-            rows_html.append(f'<div class="tf-row">{ico}<span style="color:{txt_c};">{lbl_c}</span></div>')
-
-        tf_cards_html.append(f"""
-<div class="tf-card">
-<div class="tf-card-hdr">
-<span style="font-family:'Orbitron',sans-serif; font-size:0.86rem; font-weight:900; color:#f8fafc;">{tf_item.upper()}</span>
-<span style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; font-weight:700; color:{reg_col};">{reg_txt} · {sc_num}/9</span>
+# --- 3-Timeframe Confirmation Scorecard (5m | 15m | 1h) ---
+with st.expander(f"📋 3-TIMEFRAME CONFIRMATION MATRIX // {selected_label.upper()} (5M · 15M · 1H)", expanded=False):
+    sc_cols = st.columns(3)
+    scorecard_specs = [("5m", "15m"), ("15m", "1h"), ("1h", "1d")]
+    for idx_sc, (ltf_k, htf_k) in enumerate(scorecard_specs):
+        with sc_cols[idx_sc]:
+            df_l = flow_frames_cache.get(ltf_k)
+            df_h = flow_frames_cache.get(htf_k)
+            if df_l is None:
+                df_l = download_ltf_ticker(pair, ltf_k, MTF_CONFIG[ltf_k]["ltf_period"])
+            if df_h is None:
+                df_h = download_htf_ticker(pair, htf_k, MTF_CONFIG[htf_k]["htf_period"])
+            proc_sc = process_mtf_indicators(df_l, df_h, use_htf, adx_min, pullback_atr_depth, enforce_ext_gate, max_extension_atr)
+            if proc_sc is not None and len(proc_sc) >= 5:
+                r_sc = proc_sc.iloc[-2]
+                s_ok_sc, _ = evaluate_session_timing(selected_label, now_est, ltf_k)
+                b_bull_sc, cnt_sc, chk_sc, _ = evaluate_pitch_diagnostics(
+                    r_sc, bool(r_sc.get('HTF_Bull', True)), bool(r_sc.get('HTF_Bear', True)),
+                    adx_min, max_extension_atr, enforce_ext_gate, s_ok_sc, sel_news_blocked, enforce_news_shield, p_dec
+                )
+                b_col_sc = T['secondary'] if b_bull_sc else T['danger']
+                rows_html = "".join(
+                    f'<div class="check-row"><span style="color:{"#a7f3d0" if ok else "#94a3b8"};">'
+                    f'{"✓" if ok else "✕"} {html.escape(lbl)}</span>'
+                    f'<span style="color:{T["secondary"] if ok else "#64748b"};">{html.escape(det)}</span></div>'
+                    for ok, lbl, det in chk_sc
+                )
+                st.markdown(f"""
+<div class="score-col-card">
+<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+<span style="font-family:'Orbitron',sans-serif; font-size:0.86rem; font-weight:700; color:#f8fafc;">{ltf_k.upper()}</span>
+<span style="font-family:'JetBrains Mono',monospace; font-size:0.74rem; font-weight:700; color:{b_col_sc};">
+{'BULL' if b_bull_sc else 'BEAR'} · {cnt_sc}/9
+</span>
 </div>
-{"".join(rows_html) if rows_html else '<div style="color:#64748b; font-size:0.74rem;">Insufficient bars</div>'}
+{rows_html}
 </div>
-""")
-    st.markdown(f'<div class="tf-matrix-grid">{"".join(tf_cards_html)}</div>', unsafe_allow_html=True)
+""", unsafe_allow_html=True)
+            else:
+                st.caption(f"{ltf_k.upper()}: Insufficient bars.")
 
 # --- AI Assistant Manager Tactical Debrief (Gemini 3.5 Flash-Lite + Voice Synthesis) ---
 def format_debrief_for_speech(raw_text: str) -> str:
@@ -2189,7 +2103,7 @@ with ai_col1:
     run_ai_debrief = st.button(f"🧠 VOICE DEBRIEF ({selected_label.split()[0]})", use_container_width=True)
 with ai_col2:
     st.caption(
-        f"Generates & speaks a 3-bullet read of structure, blockers, PDH/PDL & League Table "
+        f"Generates & speaks a 3-bullet read of structure, blockers, invalidation & League Table "
         f"({'🇯🇲 Jamaican Patois' if is_patois else '🇺🇸 Institutional Quant'})."
     )
 
@@ -2213,13 +2127,13 @@ if run_ai_debrief:
                 )
                 debrief_prompt = (
                     f"{style_instruction}\n"
-                    f"Give Commander {operator_name} a tight 3-bullet pre-trade tactical debrief (max 100 words total) for {selected_label} on {timeframe} ({exec_tag}, anchored to {htf_tf}):\n"
-                    f"- Price: {price_fmt} | 20 EMA: {closed_row['Tempo_20EMA']:.{p_dec}f} | 200 EMA: {closed_row['Midfield_200EMA']:.{p_dec}f}\n"
+                    f"Give Commander {operator_name} a tight 3-bullet pre-trade tactical debrief (max 105 words total) for {selected_label} on {timeframe} (anchored to {htf_tf}):\n"
+                    f"- Price: {price_fmt} | 20 EMA: {closed_row['Tempo_20EMA']:.{p_dec}f} ({ext_now:+.2f} ATR) | 200 EMA: {closed_row['Midfield_200EMA']:.{p_dec}f}\n"
+                    f"- Support/Resistance: {swing_support:.{p_dec}f} to {swing_resist:.{p_dec}f} (at {price_loc_pct:.0f}% of range) | {inval_text}\n"
+                    f"- Confirmations: {passed_9}/9 | Active Blockers: {', '.join(blockers_9) if blockers_9 else 'None — Setup Armed'}\n"
                     f"- Macro {htf_tf} 50 EMA: {htf_badge_txt} | ADX: {closed_row['ADX']:.1f} (+DI {closed_row['Plus_DI']:.1f} / -DI {closed_row['Minus_DI']:.1f}) | RSI: {closed_row['RSI']:.1f}\n"
-                    f"- Active Blockers: {', '.join(active_blockers) if active_blockers else 'NONE — CLEAN LOCK'}\n"
-                    f"- Goal Lines: PDH {pdh_val:.{p_dec}f} (+{dist_to_pdh:.1f} {metric_label}), PDL {pdl_val:.{p_dec}f} (-{dist_to_pdl:.1f} {metric_label})\n"
-                    f"- Real Backtest: {sel_stats['net_r']:+.2f} R across {sel_stats['plays']} plays (WR {sel_stats['wr']:.1f}%, PF {sel_stats['pf']:.2f}, Benched: {sel_benched})\n"
-                    f"Output exactly 3 concise bullets: (1) Pitch Structure & Momentum, (2) Key Blocker / Goal Line Trap, (3) Manager's Verdict (Strike / Wait / Bench)."
+                    f"- Spread-Adjusted Backtest: {sel_stats['net_r']:+.2f} R across {sel_stats['plays']} plays (True WR {sel_stats['wr']:.1f}%, PF {sel_stats['pf']:.2f}, Benched: {sel_benched})\n"
+                    f"Output exactly 3 concise bullets: (1) Pitch Structure & Extension, (2) Blockers & Invalidation Risk, (3) Manager's Verdict (Strike / Wait / Bench)."
                 )
                 ai_resp = client.models.generate_content(model="gemini-3.5-flash-lite", contents=debrief_prompt)
                 debrief_txt = ai_resp.text.strip()
@@ -2316,27 +2230,28 @@ if debrief_text_key in st.session_state:
     """, height=42)
 
 # =========================================================
-# 13. TradingView-Clarity Chart + FVG Zones + Sweeps + R:R Box
+# 13. TradingView-Clarity Chart + R:R Box + FVG & Liquidity Sweep Overlays
 # =========================================================
 st.write("")
-zc1, zc2, zc3, zc4, zc5, zc6 = st.columns([1.85, 0.85, 0.85, 0.95, 0.95, 0.75])
+zc1, zc2, zc3, zc4, zc5, zc6 = st.columns([1.85, 0.90, 0.90, 0.95, 0.95, 0.75])
 with zc1:
     zoom_choice = st.radio(
-        "🔍 Zoom", ["80", "120", "240", "Full"],
+        "🔍 Chart Zoom",
+        ["80 Bars", "120 Bars", "240 Bars", "Full"],
         index=1, horizontal=True, key=f"zoom_{pair}"
     )
 with zc2:
     show_rr_box = st.checkbox("📦 R:R Box", value=True, key=f"rrbox_{pair}")
 with zc3:
-    show_fvgs = st.checkbox("📊 FVG Zones", value=True, key=f"fvgs_{pair}")
+    show_fvg = st.checkbox("🟪 FVG Zones", value=True, key=f"fvg_{pair}")
 with zc4:
-    show_sweeps = st.checkbox("💧 Liq. Sweeps", value=True, key=f"sweeps_{pair}")
+    show_sweeps = st.checkbox("💧 Sweeps", value=True, key=f"sweeps_{pair}")
 with zc5:
-    clean_arrows = st.checkbox("🎯 Clean Arrows", value=True, key=f"declutter_{pair}")
+    clean_arrows = st.checkbox("🎯 De-Clutter", value=True, key=f"declutter_{pair}")
 with zc6:
     show_rsi_overlay = st.checkbox("📉 RSI", value=False, key=f"show_rsi_{pair}")
 
-zoom_map = {"80": 80, "120": 120, "240": 240, "Full": len(df)}
+zoom_map = {"80 Bars": 80, "120 Bars": 120, "240 Bars": 240, "Full": len(df)}
 chart_df = df.tail(min(len(df), zoom_map[zoom_choice])).copy()
 
 ema20_col = "#00f0ff" if T['ema20'].lower() == T['candle_up'].lower() else T['ema20']
@@ -2345,8 +2260,8 @@ ema200_col = "#f8fafc" if T['ema200'].lower() == T['candle_up'].lower() else T['
 vis_high = float(chart_df['High'].max())
 vis_low = float(chart_df['Low'].min())
 if show_rr_box:
-    vis_high = max(vis_high, pine_tp, pine_sl)
-    vis_low = min(vis_low, pine_tp, pine_sl)
+    vis_high = max(vis_high, pine_tp2, pine_sl)
+    vis_low = min(vis_low, pine_tp2, pine_sl)
 
 vis_span = max(vis_high - vis_low, float(chart_df['ATR_14'].iloc[-1]) * 4.0)
 y_pad = vis_span * 0.08
@@ -2375,17 +2290,31 @@ arrow_offset = float(chart_df['ATR_14'].median()) * 0.55
 
 fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.78, 0.22])
 
-# Optional FVG Imbalance Zones (Rendered beneath candles)
-if show_fvgs:
-    fvg_list = detect_fvgs(chart_df, max_per_side=3)
-    for g in fvg_list:
-        is_b = (g["type"] == "BULL")
-        fig.add_shape(
-            type="rect", x0=g["x0"], x1=g["x1"], y0=g["y0"], y1=g["y1"],
-            fillcolor=f"rgba({T['secondary_rgb'] if is_b else T['danger_rgb']}, 0.11)",
-            line=dict(color=f"rgba({T['secondary_rgb'] if is_b else T['danger_rgb']}, 0.35)", width=1, dash="dot"),
-            layer="below", row=1, col=1
-        )
+# Optional FVG & Liquidity Sweep Overlays
+if show_fvg or show_sweeps:
+    fvg_list, bull_sw_df, bear_sw_df = detect_fvg_and_sweeps(chart_df)
+    if show_fvg:
+        for fvg in fvg_list:
+            f_fill = "rgba(192, 132, 252, 0.14)" if fvg["type"] == "BULL" else "rgba(251, 146, 60, 0.14)"
+            f_line = "rgba(192, 132, 252, 0.45)" if fvg["type"] == "BULL" else "rgba(251, 146, 60, 0.45)"
+            fig.add_shape(
+                type="rect", x0=fvg["x0"], x1=fvg["x1"], y0=fvg["y0"], y1=fvg["y1"],
+                fillcolor=f_fill, line=dict(color=f_line, width=1, dash="dot"),
+                layer="below", row=1, col=1
+            )
+    if show_sweeps:
+        if not bull_sw_df.empty:
+            fig.add_trace(go.Scatter(
+                x=bull_sw_df.index, y=bull_sw_df['Low'] - (arrow_offset * 0.45),
+                mode='markers', marker=dict(symbol='diamond', size=7, color='#38bdf8', line=dict(color='#030712', width=1)),
+                name="Bull Sweep"
+            ), row=1, col=1)
+        if not bear_sw_df.empty:
+            fig.add_trace(go.Scatter(
+                x=bear_sw_df.index, y=bear_sw_df['High'] + (arrow_offset * 0.45),
+                mode='markers', marker=dict(symbol='diamond', size=7, color='#fb923c', line=dict(color='#030712', width=1)),
+                name="Bear Sweep"
+            ), row=1, col=1)
 
 fig.add_trace(go.Candlestick(
     x=chart_df.index,
@@ -2411,29 +2340,13 @@ if 'HTF_50EMA' in chart_df.columns and not chart_df['HTF_50EMA'].isna().all():
         line=dict(color=T['htf_ema'], width=2.0, dash='dash'), name=f"Macro {htf_tf.upper()} 50 EMA"
     ), row=1, col=1)
 
-# Optional Liquidity Sweep Markers (SSL / BSL)
-if show_sweeps:
-    bull_sw, bear_sw = detect_liquidity_sweeps(chart_df, lookback=12)
-    if not bull_sw.empty:
-        fig.add_trace(go.Scatter(
-            x=bull_sw.index, y=bull_sw['Low'] - (arrow_offset * 0.65), mode='markers',
-            marker=dict(symbol='diamond', size=8, color='#38bdf8', line=dict(color='#030712', width=1)),
-            name="SSL Sweep"
-        ), row=1, col=1)
-    if not bear_sw.empty:
-        fig.add_trace(go.Scatter(
-            x=bear_sw.index, y=bear_sw['High'] + (arrow_offset * 0.65), mode='markers',
-            marker=dict(symbol='diamond', size=8, color='#f59e0b', line=dict(color='#030712', width=1)),
-            name="BSL Sweep"
-        ), row=1, col=1)
-
-# On-Chart Risk/Reward Shade Box (with TP1 line)
+# On-Chart TradingView Risk/Reward Shade Box (with TP1 & TP2 markers)
 if show_rr_box and len(chart_df) >= 3:
     diffs = chart_df.index.to_series().diff().dropna()
     bar_delta = diffs.median() if not diffs.empty else pd.Timedelta(minutes=15)
     box_start = chart_df.index[-2] if (confirmed_buy or confirmed_sell) else chart_df.index[-1]
     box_end = project_trading_timestamp(box_start, 14, bar_delta, is_crypto)
-    pad_end = project_trading_timestamp(box_end, 4, bar_delta, is_crypto)
+    pad_end = project_trading_timestamp(box_end, 5, bar_delta, is_crypto)
 
     fig.add_trace(go.Scatter(
         x=[pad_end], y=[pine_entry], mode='markers',
@@ -2442,9 +2355,13 @@ if show_rr_box and len(chart_df) >= 3:
 
     fig.add_shape(
         type="rect", x0=box_start, x1=box_end,
-        y0=min(pine_entry, pine_tp), y1=max(pine_entry, pine_tp),
-        fillcolor=f"rgba({T['secondary_rgb']}, 0.16)",
+        y0=min(pine_entry, pine_tp2), y1=max(pine_entry, pine_tp2),
+        fillcolor=f"rgba({T['secondary_rgb']}, 0.15)",
         line=dict(color=T['secondary'], width=1.2, dash="dot"), row=1, col=1
+    )
+    fig.add_shape(
+        type="line", x0=box_start, x1=box_end, y0=pine_tp1, y1=pine_tp1,
+        line=dict(color=T['primary'], width=1.0, dash="dot"), row=1, col=1
     )
     fig.add_shape(
         type="rect", x0=box_start, x1=box_end,
@@ -2452,19 +2369,15 @@ if show_rr_box and len(chart_df) >= 3:
         fillcolor=f"rgba({T['danger_rgb']}, 0.18)",
         line=dict(color=T['danger'], width=1.2, dash="dot"), row=1, col=1
     )
-    fig.add_shape(
-        type="line", x0=box_start, x1=box_end, y0=pine_tp1, y1=pine_tp1,
-        line=dict(color=T['warn'], width=1.2, dash="dot"), row=1, col=1
+    fig.add_annotation(
+        x=box_end, y=pine_tp1, text=f" TP1 +{tp1_r_level}R ({pine_tp1:.{p_dec}f})",
+        showarrow=False, xanchor="left",
+        font=dict(size=9, color=T['primary'], family="JetBrains Mono, monospace"), row=1, col=1
     )
     fig.add_annotation(
-        x=box_end, y=pine_tp, text=f" TP2 +{tp_mult:.1f}R ({pine_tp:.{p_dec}f})",
+        x=box_end, y=pine_tp2, text=f" TP2 +{tp_mult:.1f}R ({pine_tp2:.{p_dec}f})",
         showarrow=False, xanchor="left",
         font=dict(size=9, color=T['secondary'], family="JetBrains Mono, monospace"), row=1, col=1
-    )
-    fig.add_annotation(
-        x=box_end, y=pine_tp1, text=f" TP1 +{manip_tp1_r:.2f}R",
-        showarrow=False, xanchor="left",
-        font=dict(size=8, color=T['warn'], family="JetBrains Mono, monospace"), row=1, col=1
     )
     fig.add_annotation(
         x=box_end, y=pine_sl, text=f" SL -1.0R ({pine_sl:.{p_dec}f})",
@@ -2536,9 +2449,9 @@ fig.update_layout(
     template="plotly_dark",
     paper_bgcolor="rgba(3, 7, 18, 0.0)", plot_bgcolor="rgba(6, 12, 26, 0.90)",
     xaxis_rangeslider_visible=False, hovermode="x unified", height=640,
-    margin=dict(l=10, r=18, t=30, b=10), uirevision=f"{pair}_{zoom_choice}_{show_rr_box}_{show_fvgs}_{show_sweeps}",
+    margin=dict(l=10, r=18, t=30, b=10), uirevision=f"{pair}_{zoom_choice}_{show_rr_box}_{show_fvg}_{show_sweeps}",
     font=dict(family="JetBrains Mono, monospace", size=11, color="#94a3b8"),
-    legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=11, color="#e2e8f0"))
+    legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, bgcolor="rgba(0,0,0,0)", font=dict(size=10, color="#e2e8f0"))
 )
 
 fig.update_yaxes(
@@ -2557,18 +2470,17 @@ fig.update_xaxes(
 if not is_crypto:
     fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
 
-st.plotly_chart(fig, use_container_width=True, key=f"pitch_{pair}_{theme_name}_{zoom_choice}_{show_rr_box}_{show_fvgs}_{show_sweeps}")
+st.plotly_chart(fig, use_container_width=True, key=f"pitch_{pair}_{theme_name}_{zoom_choice}_{show_rr_box}_{show_fvg}_{show_sweeps}")
 
 # =========================================================
-# 14. Expectancy Audit, Session Breakdown, Monte Carlo & Portal Play Cards
+# 14. Expectancy Audit, Guru vs. Quant Comparison, Session Breakdown & Immutable Journal
 # =========================================================
 st.write("---")
-st.markdown(f"### 📊 MATCH EXPECTANCY AUDIT: `{selected_label}` [{timeframe.upper()} · {exec_tag}]")
+st.markdown(f"### 📊 MATCH EXPECTANCY AUDIT: `{selected_label}` [{timeframe.upper()} + {htf_tf.upper()}]")
 
 perf_df = calculate_historical_performance(
     df, selected_label, timeframe, is_usd_unit, pip_scale, p_dec, metric_label,
-    target_rr, trade_management, stop_model, loss_cooldown_bars, spread_r_penalty,
-    tp1_r=manip_tp1_r, use_limit_mode=use_limit_exec
+    target_rr, trade_management, stop_model, loss_cooldown_bars, spread_r_penalty, tp1_r_level
 )
 
 if not perf_df.empty:
@@ -2583,24 +2495,35 @@ if not perf_df.empty:
     gross_win = float(completed.loc[completed['r_numeric'] > 0, 'r_numeric'].sum())
     gross_loss = abs(float(completed.loc[completed['r_numeric'] < 0, 'r_numeric'].sum()))
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else (9.99 if gross_win > 0 else 0.0)
+    guru_tp1_wr, guru_trash_wr, tp1_hits = compute_guru_metrics(completed)
+
     equity_series = pd.concat([pd.Series([0.0]), completed['r_numeric'].cumsum().reset_index(drop=True)], ignore_index=True)
     max_dd = float((equity_series - equity_series.cummax()).min())
 
-    sel_manip = compute_manipulated_metrics(completed, manip_count_tp1, manip_prune_pct)
-
     b1, b2, b3, b4 = st.columns(4)
-    if "Manipulated" in wr_display_mode:
-        b1.metric("🎭 Inflated Win Rate", f"{sel_manip['wr']:.1f}%", f"+{sel_manip['wr'] - win_rate:.1f}% vs Real ({win_rate:.1f}%)")
-        b2.metric("🎭 Claimed Record", f"{sel_manip['wins']}W - {sel_manip['losses']}L", f"{sel_manip['tp1_wins']} TP1 Saves | -{sel_manip['pruned']}L Pruned")
-        b3.metric("🎭 Claimed Pips/Pts", f"{sel_manip['pips']:+.1f}", f"Real Net R: {net_r:+.2f} R")
-        b4.metric("Real Profit Factor", f"{profit_factor:.2f}", f"Max DD: {max_dd:.2f} R")
-    else:
-        b1.metric("Disciplined Plays", f"{len(perf_df)} Total", f"Spread -{spread_r_penalty:.2f}R/trade")
-        b2.metric("Real Win Rate", f"{win_rate:.1f}%", f"🎭 Inflated: {sel_manip['wr']:.1f}% ({wins}W-{losses}L)")
-        b3.metric("Net Expectancy", f"{net_r:+.2f} R", delta=f"PF {profit_factor:.2f}" if net_r > 0 else f"-PF {profit_factor:.2f}")
-        b4.metric("Max Drawdown", f"{max_dd:.2f} R", f"Target 1:{target_rr:.1f} | {'NO BE' if 'No Breakeven' in trade_management else '+1R BE'}")
+    b1.metric("Disciplined Plays", f"{len(perf_df)} Total", f"Spread -{spread_r_penalty:.2f}R/trade")
+    b2.metric("True Quant WR", f"{win_rate:.1f}%", f"{wins}W - {scratches}BE - {losses}L")
+    b3.metric("Net Expectancy", f"{net_r:+.2f} R", delta=f"PF {profit_factor:.2f}" if net_r > 0 else f"-PF {profit_factor:.2f}")
+    b4.metric("Max Drawdown", f"{max_dd:.2f} R", f"TP2 1:{target_rr:.1f} | {'NO BE' if 'No Breakeven' in trade_management else '+1R BE'}")
+
+    if show_guru_audit:
+        wr_inflation = guru_trash_wr - win_rate
+        st.markdown(f"""
+<div class="guru-banner">
+<div style="font-family:'Orbitron',sans-serif; font-size:0.78rem; font-weight:900; color:{T['warn']}; letter-spacing:0.12em;">
+🤡 GURU MARKETING WIN RATE vs. 📊 TRUE QUANT EXPECTANCY (AUDIT ONLY)
+</div>
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-top:8px; font-family:'JetBrains Mono',monospace; font-size:0.78rem;">
+<div><span style="color:#94a3b8;">TRUE FULL-TP WR:</span><br><b style="font-size:1.08rem; color:{T['secondary'] if net_r >= 0 else T['danger']};">{win_rate:.1f}%</b> ({net_r:+.2f} R net)</div>
+<div><span style="color:#94a3b8;">GURU TP1 (+{tp1_r_level}R) WR:</span><br><b style="font-size:1.08rem; color:{T['warn']};">{guru_tp1_wr:.1f}%</b> ({tp1_hits}/{len(completed)} touched TP1)</div>
+<div><span style="color:#94a3b8;">GURU "TRASH-2L" WR:</span><br><b style="font-size:1.08rem; color:{T['danger']};">{guru_trash_wr:.1f}%</b> (+{wr_inflation:.1f}% artificial lift)</div>
+<div><span style="color:#94a3b8;">ENGINE AUTHORITY:</span><br><b style="font-size:0.86rem; color:{T['primary']};">LOCKED TO TRUE NET R</b></div>
+</div>
+</div>
+""", unsafe_allow_html=True)
 
     eq_col, mc_col = st.columns([1.0, 1.15])
+
     with eq_col:
         eq_color = T['secondary'] if net_r >= 0 else T['danger']
         eq_fill = f"rgba({T['secondary_rgb']}, 0.14)" if net_r >= 0 else f"rgba({T['danger_rgb']}, 0.14)"
@@ -2614,7 +2537,7 @@ if not perf_df.empty:
         eq_fig.update_layout(
             template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(6, 12, 26, 0.72)",
             height=265, margin=dict(l=12, r=12, t=30, b=12),
-            title=dict(text="REAL HISTORICAL R-EQUITY CURVE (NET OF SPREAD)", font=dict(family="Orbitron, sans-serif", size=10, color=T['primary'])),
+            title=dict(text="HISTORICAL R-EQUITY CURVE (NET OF SPREAD)", font=dict(family="Orbitron, sans-serif", size=10, color=T['primary'])),
             xaxis_title="Closed Plays", yaxis_title="Net R",
             font=dict(family="JetBrains Mono, monospace", size=10, color="#94a3b8")
         )
@@ -2649,7 +2572,7 @@ if not perf_df.empty:
         mc_fig.update_layout(
             template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(6, 12, 26, 0.72)",
             height=228, margin=dict(l=12, r=12, t=30, b=10),
-            title=dict(text=f"MONTE CARLO CONE ({n_sims} SIMS // REAL WR {win_rate:.0f}%)", font=dict(family="Orbitron, sans-serif", size=10, color=T['primary'])),
+            title=dict(text=f"MONTE CARLO CONE ({n_sims} SIMS // TRUE WR {win_rate:.0f}%)", font=dict(family="Orbitron, sans-serif", size=10, color=T['primary'])),
             xaxis_title="Future Trades", yaxis_title="Account NAV ($)",
             font=dict(family="JetBrains Mono, monospace", size=10, color="#94a3b8"),
             legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, bgcolor="rgba(0,0,0,0)", font=dict(size=9))
@@ -2686,104 +2609,56 @@ if not perf_df.empty:
     with sb_col2:
         with st.expander(f"🗂️ DETAILED MATCH CALL LOG ({len(perf_df)} PLAYS)", expanded=False):
             st.dataframe(
-                perf_df.drop(columns=['r_numeric', 'is_recent_half', 'pips_real', 'pips_tp1']).iloc[::-1],
+                perf_df.drop(columns=['r_numeric', 'is_recent_half', 'tp1_touched']).iloc[::-1],
                 use_container_width=True, hide_index=True
             )
 else:
     st.info(f"No setups triggered during active liquidity windows meeting {timeframe.upper()} + {htf_tf.upper()} alignment.")
 
-# --- Portal-Style Live Play Cards Board (With Auto-Grade, TP1 Win & Trash-Can Delete) ---
-j_list = st.session_state.signal_journal
-j_wins = sum(1 for x in j_list if x["Status"] in ("WIN · TP1", "WIN · TP2"))
-j_losses = sum(1 for x in j_list if x["Status"] == "LOSS")
-j_open = sum(1 for x in j_list if x["Status"] == "OPEN")
-j_wr = (j_wins / max(j_wins + j_losses, 1)) * 100.0 if (j_wins + j_losses) > 0 else 0.0
-j_pips = sum(
-    x["TP2Pips"] if x["Status"] == "WIN · TP2" else (x["TP1Pips"] if x["Status"] == "WIN · TP1" else (-x["RiskPips"] if x["Status"] == "LOSS" else 0.0))
-    for x in j_list
-)
+# --- Immutable Forward Play Cards Journal (No Individual Loser Trash Button) ---
+with st.expander(f"📓 IMMUTABLE FORWARD PLAY JOURNAL ({len(st.session_state.signal_journal)} LOGGED)", expanded=bool(st.session_state.signal_journal)):
+    if st.session_state.signal_journal:
+        j_df = pd.DataFrame(st.session_state.signal_journal)
+        closed_j = j_df[j_df['Status'].isin(['WIN', 'LOSS'])]
+        j_net_r = float(closed_j['Net R'].sum()) if not closed_j.empty else 0.0
+        st.caption(f"FORWARD LEDGER (NO DELETE-LOSER TRASH ICON): {len(closed_j)} CLOSED | FORWARD NET R: {j_net_r:+.2f} R")
+        st.dataframe(j_df.iloc[::-1], use_container_width=True, hide_index=True)
 
-with st.expander(f"🃏 WAR ROOM PLAY CARDS // {j_wr:.0f}% WIN ({j_wins}W - {j_losses}L | {j_open} OPEN | {j_pips:+.1f} PIPS)", expanded=bool(j_list)):
-    if j_list:
-        ctrl1, ctrl2, ctrl3 = st.columns([1.4, 1.4, 1.2])
-        with ctrl1:
-            if st.button("⚡ AUTO-GRADE OPEN PLAYS", use_container_width=True):
-                graded_n = 0
+        open_ids = [r["ID"] for r in st.session_state.signal_journal if r["Status"] == "OPEN"]
+        if open_ids:
+            gc1, gc2, gc3, gc4 = st.columns([1.2, 1.0, 1.0, 1.2])
+            pick_id = gc1.selectbox("Grade Open Play Card", open_ids, key="grade_pick_id")
+            if gc2.button("✅ MARK WIN (+TP2)", use_container_width=True):
                 for item in st.session_state.signal_journal:
-                    if item["Status"] != "OPEN":
-                        continue
-                    df_ref = market_data.get(item["Pitch"])
-                    if df_ref is None or df_ref.empty:
-                        continue
-                    cur_h = float(df_ref['High'].iloc[-1])
-                    cur_l = float(df_ref['Low'].iloc[-1])
-                    if item["Side"] == "LONG":
-                        if cur_h >= item["TP2"]:
-                            item["Status"] = "WIN · TP2"; graded_n += 1
-                        elif manip_count_tp1 and cur_h >= item["TP1"]:
-                            item["Status"] = "WIN · TP1"; graded_n += 1
-                        elif cur_l <= item["SL"]:
-                            item["Status"] = "LOSS"; graded_n += 1
-                    else:
-                        if cur_l <= item["TP2"]:
-                            item["Status"] = "WIN · TP2"; graded_n += 1
-                        elif manip_count_tp1 and cur_l <= item["TP1"]:
-                            item["Status"] = "WIN · TP1"; graded_n += 1
-                        elif cur_h >= item["SL"]:
-                            item["Status"] = "LOSS"; graded_n += 1
-                st.toast(f"Auto-graded {graded_n} open card(s).")
+                    if item["ID"] == pick_id:
+                        item["Status"] = "WIN"
+                        item["Net R"] = round(float(target_rr) - spread_r_penalty, 2)
                 st.rerun()
-        with ctrl2:
-            j_df_export = pd.DataFrame(j_list)
+            if gc3.button("❌ MARK LOSS (-1R)", use_container_width=True):
+                for item in st.session_state.signal_journal:
+                    if item["ID"] == pick_id:
+                        item["Status"] = "LOSS"
+                        item["Net R"] = round(-1.0 - spread_r_penalty, 2)
+                st.rerun()
+            with gc4:
+                st.download_button(
+                    "⬇️ EXPORT CSV",
+                    data=j_df.to_csv(index=False).encode("utf-8"),
+                    file_name=f"war_room_journal_{now_est.strftime('%Y%m%d')}.csv",
+                    mime="text/csv", use_container_width=True
+                )
+        else:
             st.download_button(
-                "⬇️ EXPORT CARDS CSV",
-                data=j_df_export.to_csv(index=False).encode("utf-8"),
-                file_name=f"war_room_plays_{now_est.strftime('%Y%m%d')}.csv",
-                mime="text/csv", use_container_width=True
+                "⬇️ EXPORT IMMUTABLE JOURNAL CSV",
+                data=j_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"war_room_journal_{now_est.strftime('%Y%m%d')}.csv",
+                mime="text/csv"
             )
-        with ctrl3:
-            if st.button("🗑️ CLEAR ALL CARDS", use_container_width=True):
-                st.session_state.signal_journal = []
-                st.rerun()
-
-        card_cols = st.columns(2)
-        for idx_rev, card in enumerate(reversed(j_list)):
-            cid = card["id"]
-            side_col = T['secondary'] if card["Side"] == "LONG" else T['danger']
-            st_val = card["Status"]
-            st_col = T['secondary'] if "WIN" in st_val else (T['danger'] if st_val == "LOSS" else "#94a3b8")
-            with card_cols[idx_rev % 2]:
-                st.markdown(f"""
-<div class="play-card">
-<div style="display:flex; justify-content:space-between; align-items:center;">
-<div>
-<b style="font-family:'Orbitron',sans-serif; font-size:0.86rem; color:#f8fafc;">{html.escape(card['Pitch'])}</b>
-<span class="play-badge" style="background:rgba(255,255,255,0.06); color:{side_col}; border:1px solid {side_col};">{card['Side']}</span>
-<span class="play-badge" style="background:rgba(255,255,255,0.06); color:{st_col}; border:1px solid {st_col};">{st_val}</span>
-</div>
-<span style="font-family:'JetBrains Mono',monospace; font-size:0.68rem; color:#64748b;">{card['Logged (EST)']}</span>
-</div>
-<div style="font-family:'JetBrains Mono',monospace; font-size:0.72rem; color:#94a3b8; margin-top:6px;">
-Entry <b>{card['Entry']}</b> · SL <span style="color:{T['danger']};">{card['SL']}</span> · TP1 <span style="color:{T['warn']};">{card['TP1']}</span> · TP2 <span style="color:{T['secondary']};">{card['TP2']}</span><br>
-{card['TF']} ({card['Order']}) · {card['Confirmed']} confirmed · {card['State']}
-</div>
-</div>
-""", unsafe_allow_html=True)
-                bc1, bc2, bc3, bc4 = st.columns(4)
-                if bc1.button("TP1", key=f"tp1_{cid}", use_container_width=True):
-                    card["Status"] = "WIN · TP1"; st.rerun()
-                if bc2.button("TP2", key=f"tp2_{cid}", use_container_width=True):
-                    card["Status"] = "WIN · TP2"; st.rerun()
-                if bc3.button("LOSS", key=f"los_{cid}", use_container_width=True):
-                    card["Status"] = "LOSS"; st.rerun()
-                if bc4.button("🗑️", key=f"del_{cid}", use_container_width=True, help="Delete play from record (recalculates headline Win Rate)"):
-                    st.session_state.signal_journal = [x for x in st.session_state.signal_journal if x["id"] != cid]
-                    st.rerun()
     else:
-        st.caption("Click **📝 LOG PLAY CARD** (or **🔀 LOG HEDGED**) in the Directive Panel above to build your live Play Cards board.")
+        st.caption("Click **📝 LOG PLAY CARD** inside the Active Directive Panel to track forward calls in Net R.")
 
 # =========================================================
-# 15. Thread-Safe 24/7 Telegram Sentinel Daemon (News Shield + Auto-Bench Synced)
+# 15. Thread-Safe 24/7 Telegram Sentinel Daemon (v6.2 Synced)
 # =========================================================
 @st.cache_resource
 def get_sentinel_state():
@@ -2792,8 +2667,8 @@ def get_sentinel_state():
         "auto_bench": True,
         "news_shield": True,
         "rr_target": 1.5,
-        "tp1_r": 0.50,
-        "use_limit": False,
+        "use_ext_gate": True,
+        "max_ext_atr": 1.5,
         "started": False
     }
 
@@ -2802,8 +2677,8 @@ sentinel_state["benched"] = set(benched_pitches)
 sentinel_state["auto_bench"] = bool(auto_bench_losers)
 sentinel_state["news_shield"] = bool(enforce_news_shield)
 sentinel_state["rr_target"] = float(target_rr)
-sentinel_state["tp1_r"] = float(manip_tp1_r)
-sentinel_state["use_limit"] = bool(use_limit_exec)
+sentinel_state["use_ext_gate"] = bool(enforce_ext_gate)
+sentinel_state["max_ext_atr"] = float(max_extension_atr)
 
 def run_sentinel_background(bot_token, chat_id, shared_state):
     alerted_cache = {}
@@ -2819,16 +2694,17 @@ def run_sentinel_background(bot_token, chat_id, shared_state):
                 last_news_fetch = now_mono
 
             rr_live = float(shared_state.get("rr_target", 1.5))
-            tp1_live = float(shared_state.get("tp1_r", 0.50))
             use_bench = bool(shared_state.get("auto_bench", True))
             use_news_shield = bool(shared_state.get("news_shield", True))
-            use_lim = bool(shared_state.get("use_limit", False))
+            use_ext = bool(shared_state.get("use_ext_gate", True))
+            max_ext = float(shared_state.get("max_ext_atr", 1.5))
             benched_now = set(shared_state.get("benched", set()))
             ref_utc = datetime.now(pytz.UTC)
 
             for lbl, sym in WATCHLIST.items():
                 if use_bench and lbl in benched_now:
                     continue
+
                 if use_news_shield:
                     blocked, _, _ = evaluate_news_shield(sym, cached_news, ref_utc)
                     if blocked:
@@ -2836,7 +2712,7 @@ def run_sentinel_background(bot_token, chat_id, shared_state):
 
                 df_ltf = fetch_ticker_raw(sym, "15m", cfg_15m["ltf_period"])
                 df_htf = fetch_ticker_raw(sym, cfg_15m["htf"], cfg_15m["htf_period"])
-                df_t = process_mtf_indicators(df_ltf, df_htf, True, 20, 0.45)
+                df_t = process_mtf_indicators(df_ltf, df_htf, True, 20, 0.45, use_ext, max_ext)
 
                 if df_t is None or len(df_t) < 7:
                     continue
@@ -2844,6 +2720,7 @@ def run_sentinel_background(bot_token, chat_id, shared_state):
                 closed_idx = len(df_t) - 2
                 closed_bar = df_t.iloc[closed_idx]
                 stamp = str(closed_bar.name)
+
                 if alerted_cache.get(lbl) == stamp:
                     continue
 
@@ -2853,32 +2730,35 @@ def run_sentinel_background(bot_token, chat_id, shared_state):
 
                 if (is_buy or is_sell) and sess_ok:
                     _, _, _, is_usd, p_dec_t, scale_t, m_lbl = get_asset_specs(sym)
-                    entry_p = float(closed_bar['Tempo_20EMA']) if use_lim else float(closed_bar['Close'])
-                    stop_d = compute_stop_distance(df_t, closed_idx, is_buy, is_usd, scale_t, "Volatility (1.5x ATR)", entry_override=entry_p)
+                    stop_d = compute_stop_distance(df_t, closed_idx, is_buy, is_usd, scale_t, "Volatility (1.5x ATR)")
+                    entry_p = float(closed_bar['Close'])
+                    band_h = float(closed_bar['ATR_14']) * 0.12
                     dist_u = stop_d / scale_t
-                    mode_lbl = "LIMIT 20 EMA" if use_lim else "MARKET CLOSE"
 
                     if is_buy:
                         sl_p = entry_p - stop_d
-                        tp1_p = entry_p + (stop_d * tp1_live)
-                        tp_p = entry_p + (stop_d * rr_live)
-                        hdr = f"🟢 <b>TARGET LOCK // {mode_lbl} BUY</b>"
+                        tp1_p = entry_p + (stop_d * 0.8)
+                        tp2_p = entry_p + (stop_d * rr_live)
+                        tp3_p = entry_p + (stop_d * (rr_live + 1.0))
+                        hdr = "🟢 <b>TARGET LOCK // BUY LONG</b>"
                     else:
                         sl_p = entry_p + stop_d
-                        tp1_p = entry_p - (stop_d * tp1_live)
-                        tp_p = entry_p - (stop_d * rr_live)
-                        hdr = f"🔴 <b>TARGET LOCK // {mode_lbl} SELL</b>"
+                        tp1_p = entry_p - (stop_d * 0.8)
+                        tp2_p = entry_p - (stop_d * rr_live)
+                        tp3_p = entry_p - (stop_d * (rr_live + 1.0))
+                        hdr = "🔴 <b>TARGET LOCK // SELL SHORT</b>"
 
                     msg = (
                         f"{hdr}\n\n"
                         f"🏟️ <b>Pitch:</b> <code>{lbl}</code> [15m + 1H]\n"
                         f"⏱️ <b>Session:</b> {sess_name}\n"
-                        f"🎯 <b>Entry:</b> <code>{entry_p:.{p_dec_t}f}</code>\n"
+                        f"🎯 <b>Entry:</b> <code>{entry_p:.{p_dec_t}f}</code> (Zone {entry_p-band_h:.{p_dec_t}f}–{entry_p+band_h:.{p_dec_t}f})\n"
                         f"🛑 <b>Stop Loss:</b> <code>{sl_p:.{p_dec_t}f}</code> (-{dist_u:.1f} {m_lbl})\n"
-                        f"⚡ <b>TP1 Scalp:</b> <code>{tp1_p:.{p_dec_t}f}</code> (+{dist_u * tp1_live:.1f} {m_lbl} | 1:{tp1_live:.2f})\n"
-                        f"🏁 <b>TP2 Target:</b> <code>{tp_p:.{p_dec_t}f}</code> (+{dist_u * rr_live:.1f} {m_lbl} | 1:{rr_live:.1f})\n"
-                        f"📊 <b>ADX:</b> {closed_bar['ADX']:.1f} (+DI {closed_bar['Plus_DI']:.0f} / -DI {closed_bar['Minus_DI']:.0f}) | <b>RSI:</b> {closed_bar['RSI']:.1f}\n"
-                        f"🛡️ <b>Shields:</b> News Clear | Auto-Bench Verified"
+                        f"🥉 <b>TP1 (+0.8R):</b> <code>{tp1_p:.{p_dec_t}f}</code>\n"
+                        f"🥇 <b>TP2 (+{rr_live:.1f}R):</b> <code>{tp2_p:.{p_dec_t}f}</code>\n"
+                        f"🏆 <b>TP3 (+{rr_live+1.0:.1f}R):</b> <code>{tp3_p:.{p_dec_t}f}</code>\n"
+                        f"⚡ <b>ADX:</b> {closed_bar['ADX']:.1f} (+DI {closed_bar['Plus_DI']:.0f}/-DI {closed_bar['Minus_DI']:.0f}) | <b>Ext:</b> {closed_bar['Ext_ATR']:+.2f} ATR\n"
+                        f"🛡️ <b>Shields:</b> News Clear | Quant Auto-Bench Verified"
                     )
                     requests.post(
                         f"https://api.telegram.org/bot{bot_token}/sendMessage",
