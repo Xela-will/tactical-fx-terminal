@@ -1,0 +1,101 @@
+{
+  "EUR/USD": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "wick",
+    "sl_mult": 0.35,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 2.5,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "GBP/USD": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "wick",
+    "sl_mult": 0.35,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 1.8,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "USD/JPY": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "fixed_atr",
+    "sl_mult": 2.0,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 3.0,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "GBP/JPY": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweep_and_tempo",
+    "sl_mode": "fixed_atr",
+    "sl_mult": 2.0,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 1.5,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "EUR/JPY": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "wick",
+    "sl_mult": 0.35,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 2.5,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "USD/CAD": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "fixed_atr",
+    "sl_mult": 2.0,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 1.8,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "AUD/USD": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "fixed_atr",
+    "sl_mult": 2.0,
+    "use_partial": true,
+    "tp1_rr": 1.0,
+    "tp2_rr": 1.5,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "Gold (GC=F)": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweep_and_tempo",
+    "sl_mode": "wick",
+    "sl_mult": 0.35,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 3.0,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  },
+  "Bitcoin (BTC/USD)": {
+    "name": "Tuned 70:30",
+    "entry_mode": "sweeps_only",
+    "sl_mode": "fixed_atr",
+    "sl_mult": 2.0,
+    "use_partial": false,
+    "tp1_rr": 1.0,
+    "tp2_rr": 2.5,
+    "spread_r": 0.06,
+    "trail_atr": 1.5
+  }
+}
