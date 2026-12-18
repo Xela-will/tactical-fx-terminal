@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 
 import numpy as np
 import pandas as pd
@@ -566,7 +567,26 @@ if run_debrief:
                     f"70:30 Blind Test: {P['blind']['net_r']:+.1f}R across {P['blind']['trades']} trades, PF {P['blind']['pf']:.2f}, Benched={P['benched']}.\n"
                     f"Output 3 bullets: (1) Pitch Structure, (2) Goal Line & Edge Check, (3) Verdict (Strike / Wait / Bench)."
                 )
-                txt = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt).text.strip()
+                txt = ""
+                last_err = None
+                for mdl in ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"):
+                    for attempt in range(2):
+                        try:
+                            resp = client.models.generate_content(model=mdl, contents=prompt)
+                            if resp and resp.text:
+                                txt = resp.text.strip()
+                                break
+                        except Exception as me:
+                            last_err = me
+                            err_s = str(me)
+                            if "503" in err_s or "UNAVAILABLE" in err_s or "429" in err_s:
+                                time.sleep(1.0 + attempt)
+                                continue
+                            break
+                    if txt:
+                        break
+                if not txt:
+                    raise last_err if last_err else RuntimeError("Empty Gemini response")
                 spoken = re.sub(r"[*#`>_•]", " ", txt)
                 st.session_state[dk_txt] = txt
                 st.session_state[dk_aud] = synthesize_elevenlabs_b64(spoken, el_api_key, active_voice_id)
