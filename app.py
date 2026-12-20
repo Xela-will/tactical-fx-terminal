@@ -108,7 +108,9 @@ st.sidebar.markdown("### 🛡️ OANDA RISK SIZING")
 account_nav = st.sidebar.number_input("Account NAV ($)", min_value=10.0, value=200.0, step=25.0)
 risk_pct = st.sidebar.slider("Risk per Trade (%)", 0.25, 3.0, 1.0, 0.25) / 100.0
 max_margin_pct = st.sidebar.slider("Max Margin Cap (%)", 10, 50, 30, 5) / 100.0
-st.sidebar.caption(f"1R RISK: ${account_nav * risk_pct:,.2f} | DAILY CAP (3R): -${account_nav * risk_pct * 3:,.2f}")
+compounding_mode = st.sidebar.radio("Equity Sizing Mode", ["Compounded (% Equity)", "Fixed Risk ($)"], index=0)
+use_compounding = compounding_mode.startswith("Compounded")
+st.sidebar.caption(f"INITIAL 1R: ${account_nav * risk_pct:,.2f} | DAILY CAP (3R): -${account_nav * risk_pct * 3:,.2f}")
 
 tg_token = get_secret_safe("TELEGRAM_BOT_TOKEN")
 tg_chat_id = get_secret_safe("TELEGRAM_CHAT_ID")
@@ -653,21 +655,49 @@ if not is_crypto:
 st.plotly_chart(fig, width="stretch")
 
 # Walk-Forward Equity Curve + Monte Carlo Cone
-st.markdown(f"### 📊 WALK-FORWARD AUDIT: `{selected_label}` [{wf_view}]")
+st.markdown(f"### 📊 WALK-FORWARD AUDIT: `{selected_label}` [{wf_view} · {compounding_mode}]")
 res = P["win"]
+
+bal = float(account_nav)
+bal_curve = [bal]
+risk_hist, pnl_hist, bal_hist = [], [], []
+for r_val in res["r_list"]:
+    t_risk = (bal * risk_pct) if use_compounding else risk_usd
+    t_pnl = t_risk * float(r_val)
+    bal = max(bal + t_pnl, 0.0) if use_compounding else (bal + t_pnl)
+    risk_hist.append(round(t_risk, 2))
+    pnl_hist.append(round(t_pnl, 2))
+    bal_hist.append(round(bal, 2))
+    bal_curve.append(round(bal, 2))
+
+bal_arr = np.array(bal_curve, dtype=float)
+peak_arr = np.maximum.accumulate(bal_arr)
+max_dd_pct = float(((bal_arr - peak_arr) / np.maximum(peak_arr, 1e-9)).min() * 100.0)
+net_usd = bal_curve[-1] - float(account_nav)
+net_pct = (net_usd / max(float(account_nav), 1e-9)) * 100.0
+
 a1, a2, a3, a4 = st.columns(4)
 a1.metric("Trades", res["trades"], f"Preset: {cfg.sl_mode}@{cfg.sl_mult}")
 a2.metric("Win Rate", f"{res['wr']:.1f}%", f"Target {cfg.tp2_rr}R")
-a3.metric("Profit Factor", f"{res['pf']:.2f}", f"Max DD {res['max_dd']:.1f}R")
-a4.metric("Net Expectancy", f"{res['net_r']:+.2f} R", f"Est ${res['net_r'] * risk_usd:+.2f}")
+a3.metric("Profit Factor", f"{res['pf']:.2f}", f"Max DD {max_dd_pct:.1f}% ({res['max_dd']:.1f}R)")
+a4.metric("Final Balance", f"${bal_curve[-1]:,.2f}", f"{net_usd:+,.2f} ({net_pct:+.1f}% | {res['net_r']:+.1f}R)")
 
 c_eq, c_mc = st.columns([1.0, 1.05])
 with c_eq:
-    eq = pd.Series([0.0] + list(pd.Series(res["r_list"]).cumsum()))
+    eq_y = pd.Series(bal_curve) if use_compounding else pd.Series([0.0] + list(pd.Series(res["r_list"]).cumsum()))
+    base_line = float(account_nav) if use_compounding else 0.0
     fig_eq = go.Figure()
-    fig_eq.add_trace(go.Scatter(y=eq, mode="lines+markers", line=dict(color=T["secondary"] if res["net_r"] >= 0 else T["danger"], width=2.2), name="Cum R"))
-    fig_eq.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.4)")
-    fig_eq.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(6,12,26,0.75)", height=280, margin=dict(l=10, r=10, t=28, b=10), title=f"{wf_view} R-Equity Curve")
+    fig_eq.add_trace(go.Scatter(
+        y=eq_y, mode="lines+markers",
+        line=dict(color=T["secondary"] if net_usd >= 0 else T["danger"], width=2.2),
+        name="Balance ($)" if use_compounding else "Cum R",
+    ))
+    fig_eq.add_hline(y=base_line, line_dash="dash", line_color="rgba(148,163,184,0.4)")
+    fig_eq.update_layout(
+        template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(6,12,26,0.75)",
+        height=280, margin=dict(l=10, r=10, t=28, b=10),
+        title=f"{wf_view} {'Compounded Balance ($)' if use_compounding else 'Fixed R-Equity Curve'}",
+    )
     st.plotly_chart(fig_eq, width="stretch")
 
 with c_mc:
@@ -687,7 +717,12 @@ with c_mc:
 
 with st.expander(f"🗂️ {wf_view.upper()} TRADE LOG ({len(res['log'])} TRADES)", expanded=False):
     if res["log"]:
-        st.dataframe(pd.DataFrame(res["log"]).iloc[::-1], width="stretch", hide_index=True)
+        log_df = pd.DataFrame(res["log"])
+        if len(log_df) == len(risk_hist):
+            log_df["Risk ($)"] = risk_hist
+            log_df["PnL ($)"] = pnl_hist
+            log_df["Balance ($)"] = bal_hist
+        st.dataframe(log_df.iloc[::-1], width="stretch", hide_index=True)
 
 # Immutable Forward Journal
 with st.expander(f"📓 IMMUTABLE FORWARD PLAY JOURNAL ({len(st.session_state.signal_journal)} LOGGED)", expanded=bool(st.session_state.signal_journal)):
