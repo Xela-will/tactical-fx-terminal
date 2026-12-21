@@ -1,0 +1,57 @@
+name: OANDA EUR/USD 1H Practice Auto-Trader
+
+on:
+  schedule:
+    # Runs at :01 past each hour covering London + NY (03:00-16:30 EST/EDT), Mon-Fri
+    - cron: "1 7-22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (connect & check signals without placing orders)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: oanda-eurusd-demo
+  cancel-in-progress: false
+
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install lightweight runtime dependencies
+        run: python -m pip install --upgrade pip && pip install pandas numpy pytz requests yfinance
+
+      - name: Run Pitch Command v4.5 OANDA Practice Bot
+        env:
+          OANDA_API_TOKEN: ${{ secrets.OANDA_API_TOKEN }}
+          OANDA_ACCOUNT_ID: ${{ secrets.OANDA_ACCOUNT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: python oanda_bot.py
+
+      - name: Commit updated demo journal and bot state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f oanda_demo_journal.csv oanda_bot_state.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update OANDA demo journal and bot state [skip ci]"
+            git push
+          fi
